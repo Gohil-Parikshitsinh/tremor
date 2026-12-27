@@ -14,6 +14,11 @@ EXPECTED_PATHS = {
     "/v1/items",
     "/v1/labels",
     "/v1/labels/next",
+    # Phase C additions
+    "/v1/alerts/queue",
+    "/v1/stories/{story_id}/items",
+    "/v1/stories/{story_id}/signals",
+    "/v1/overview",
 }
 
 
