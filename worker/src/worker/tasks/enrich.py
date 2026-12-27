@@ -16,6 +16,13 @@ Talks to Postgres directly via `enrichment.db`'s own engine/session, using
 plain SQL (`sqlalchemy.text`) rather than an ORM mapping — `worker` and
 `enrichment` deliberately have no dependency on `api`'s ORM models (see
 docs/ENRICHMENT.md).
+
+--- Phase E: story/signal detection ---
+`enrich_item` gets one addition here: after upserting the enrichment, it
+sends `worker.tasks.assign_story(item_id)` by name to the `stories` queue,
+behind `STORY_ON_ENRICH` (default `true` — see `detection.config.Settings`).
+Nothing else about Phase B's enrichment behaviour changes.
+--- end Phase E: story/signal detection ---
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ from uuid import UUID
 
 from contracts.interfaces import Embedder
 from contracts.models import EnrichedItem, RawItem
+from detection.config import get_settings as get_detection_settings
 from enrichment.db import create_scoped_sessionmaker
 from enrichment.enricher import RealEnricher, build_embedder
 from enrichment.geocoder import GazetteerGeocoder
@@ -153,6 +161,15 @@ def _build_enricher(sessionmaker: async_sessionmaker[AsyncSession]) -> RealEnric
     )
 
 
+def _send_assign_story_task(item_id: str) -> None:
+    """Phase E hand-off: dispatched by name (not imported), same pattern
+    `worker.tasks.ingest`'s `_send_enrich_tasks` uses for `enrich_item` —
+    `worker.tasks.stories` is a separate module registered on this same app."""
+    if not get_detection_settings().story_on_enrich:
+        return
+    app.send_task("worker.tasks.assign_story", args=[item_id], queue="stories")
+
+
 async def _enrich_item_async(item_id: str) -> dict[str, Any] | None:
     try:
         parsed_id = UUID(item_id)
@@ -169,6 +186,7 @@ async def _enrich_item_async(item_id: str) -> dict[str, Any] | None:
                 return None
             enriched = await _build_enricher(sessionmaker).enrich(raw_item)
             await _upsert_enrichment(session, enriched)
+        _send_assign_story_task(item_id)
         return {"item_id": str(enriched.item_id)}
     finally:
         await engine.dispose()
