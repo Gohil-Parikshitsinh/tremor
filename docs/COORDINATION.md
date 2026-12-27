@@ -648,3 +648,95 @@ No contract change requests from Phase E (it kept the exact `StoryDetector`/
 parameters that raise `ValueError` if omitted in real use, rather than
 requesting a contract change for the timestamp/raw-text access both
 detectors need — see `docs/DECISIONS.md` PE-002).
+
+## Merges into `integration-wave2`
+
+Merge order (fixed): E → A2.
+
+- **E → integration-wave2** (clean, no conflicts). After merge: `uv sync
+  --all-packages` was needed to pick up the new `detection` workspace member
+  (routine after merging in a new package, not a defect) — once done,
+  `make lint`/`make typecheck`/`make test` all clean, matching Phase E's
+  isolated numbers exactly (237 passed/4 skipped, 32 web).
+- **A2 → integration-wave2**: one real conflict, `docs/DECISIONS.md` (both
+  phases appended their own marked section at the same point) — additive,
+  resolved by keeping both in full. Every other shared file (`Makefile`,
+  `.env.example`, `README.md`, `docs/CONTRACTS.md`) auto-merged cleanly by
+  git (non-overlapping marked sections).
+- **Two Alembic heads after both merges**, exactly as anticipated (both
+  phases' migrations shared `down_revision=693eab4009cc`): re-pointed Phase
+  A2's migration's `down_revision` to Phase E's `423c66eaf4b3` (the one
+  mechanical edit this role may make itself), re-ran the full migration
+  round trip (`downgrade -2` → `upgrade head`) on a fresh database, confirmed
+  a single head (`1b51caa0b1be`) throughout.
+- `make gen-api` re-run once after the final merge: no diff (Phase A2's own
+  regeneration already matched; Phase E touches no API routes).
+- Full re-verification after both merges, from a clean `docker compose
+  down -v && up -d postgres redis && make migrate && make seed`: `make lint`/
+  `make typecheck` clean; `make test` 272 passed/4 skipped (Python) + 32 web
+  — exactly Wave-1-baseline(200) + Phase E's additions(37) + Phase A2's
+  additions(35); web build clean; Playwright 13/13 passed on `SEED_PLANTED=1`
+  data (Phase C/D's e2e suites, now pointed at `make seed-demo` by Phase E's
+  carry-over fix 2); `docker compose build` verified via the same one-off,
+  uncommitted CA-trust shim used in Wave 1/Wave 2 preflight (sandbox-only
+  P0-008 limitation) — all three images (api, worker, web) build
+  successfully on the fully-merged branch.
+
+## Integration checks (post-merge, on fully-merged `integration-wave2`)
+
+**Fixture + live-source pipeline, real end to end** (`EMBEDDER=fake`,
+`TOXICITY_CLASSIFIER=fake` for a fast deterministic run — clustering-quality
+numbers come from the separate `make eval-stories` real-embedder run, not
+this check): from a clean stack, ran both Celery workers (default queue +
+dedicated `stories` queue at concurrency 1), `make sources-sync` (30
+sources), `make ingest-fixtures` (144 inserted, matching baseline),
+**`make ingest-once-free`** (the new live free-source cycle — reproduced
+live: Google News RSS 1+2+2 new items, YouTube RSS 14+14+15+15+0 across 5
+channels, Reference: Factly 1 new row / Alt News+BOOM Live quiet / **PIB
+403** reproduced, GDELT returned non-JSON this run — handled cleanly as 0
+fetched/0 inserted, not a crash, confirming per-source error isolation),
+then `enrich_backfill`/`stories_backfill` for the 200 seeded items (seed.py
+deliberately never dispatches Celery tasks). Final state, queried directly:
+
+| Check | Result |
+|---|---|
+| `raw_items` | 492 (200 seeded + 144 fixture + 148 real live-collected) |
+| `enrichments` | 492 — every raw item enriched |
+| `story_items` | 492 — **every enriched item belongs to exactly one story** |
+| items without a story | **0** |
+| `stories` | 292 (real clustering occurred on the live content — duplicate/near-duplicate real news picked up by multiple outlets landed in the same story, unlike the fixture-only run where distinct synthetic posts don't cluster under the fake embedder) |
+| `signals` | 8 (real signals on real news stories) |
+| `reference_articles` | 1 (the live Factly item) |
+| reference-source rows in `raw_items` | **0** — isolation holds under real, not just fixture, traffic |
+
+`make eval-stories` (`EMBEDDER=bge-m3`, re-run independently — see the Phase
+E verdict above for the full comparison) reproduces Phase E's reported
+numbers exactly; `eval/stories/report.md` reverted to the subagent's
+committed version afterward (`git checkout HEAD --`) so my own re-run
+doesn't overwrite the phase's deliverable with a new timestamp/UUID set.
+
+**Dashboard against model-generated (non-planted) data:** loaded the built
+dashboard against the pipeline state above (no `SEED_PLANTED`). Overview
+correctly shows "Stories active (24h): 134", "Items collected (24h): 348",
+and a hotspot map with real geocoded points across Gujarat. Opened a story
+detail page for a real model-generated story (a live ABP Asmita YouTube-RSS
+item about a Gujarat government honour, geocoded to Ahmedabad, 1 real
+`fast_spread` signal at score 0.50) — confirmed it is genuinely
+model-generated content, not fixture/planted data. Screenshots saved to
+`docs/screenshots/wave2/` (`overview.png`, `map.png`, `story-detail.png`).
+Separately, Phase C/D's own Playwright suite (13/13) was re-verified against
+`SEED_PLANTED=1` data, as that suite's fixtures expect.
+
+**Labelling:** `make label-sample NAME=wave2-check SIZE=50` →
+`flagged_stratum_source=enrichments.inflammatory_score` (real score, not the
+keyword fallback). Cross-referenced all 50 sampled item ids against
+`raw_items`/`sources` — **zero** came from a `config.role=reference` source.
+Deleted the generated sample file afterward (git-ignored, confirmed
+untracked before deletion).
+
+**Contracts and privacy:** `git diff main...integration-wave2 -- contracts/`
+— exactly the one allowed line (`SourceType` += `gdelt`, `bluesky`), nothing
+else. `.env` confirmed untracked (`git ls-files` has no `.env` entry); no
+API key, app password or session string found committed anywhere in the
+diff; `.env.example`'s new `BLUESKY_APP_PASSWORD`/etc. entries are empty
+templates, as required.
