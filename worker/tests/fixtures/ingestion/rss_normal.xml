@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+  <title>Phase A test feed</title>
+  <link>https://example.test/</link>
+  <description>Invented sample feed for connector tests</description>
+  <item>
+    <title>Road repair work begins near the market</title>
+    <link>https://example.test/articles/1</link>
+    <guid>https://example.test/articles/1</guid>
+    <description>&lt;p&gt;City crews started repairs on &lt;b&gt;Monday&lt;/b&gt; morning.&lt;/p&gt;</description>
+    <pubDate>Tue, 06 Jan 2026 08:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>Weekend weather update for the district</title>
+    <link>https://example.test/articles/2</link>
+    <guid>https://example.test/articles/2</guid>
+    <description>Light rain expected this weekend across the district.</description>
+    <pubDate>Tue, 06 Jan 2026 09:30:00 GMT</pubDate>
+  </item>
+</channel>
+</rss>

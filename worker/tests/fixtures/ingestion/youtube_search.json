@@ -1,0 +1,27 @@
+{
+  "kind": "youtube#searchListResponse",
+  "items": [
+    {
+      "kind": "youtube#searchResult",
+      "id": {"kind": "youtube#video", "videoId": "inventedvideo1"},
+      "snippet": {
+        "publishedAt": "2026-01-06T08:00:00Z",
+        "channelId": "UC_invented_channel_1",
+        "channelTitle": "Invented Local News Channel",
+        "title": "Road repair work begins near the market",
+        "description": "City crews started repairs this morning."
+      }
+    },
+    {
+      "kind": "youtube#searchResult",
+      "id": {"kind": "youtube#video", "videoId": "inventedvideo2"},
+      "snippet": {
+        "publishedAt": "2026-01-06T09:00:00Z",
+        "channelId": "UC_invented_channel_2",
+        "channelTitle": "Another Invented Channel",
+        "title": "",
+        "description": ""
+      }
+    }
+  ]
+}
