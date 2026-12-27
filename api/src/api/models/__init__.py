@@ -11,6 +11,7 @@ from api.models.enrichment import Enrichment
 from api.models.gazetteer import GazetteerEntry
 from api.models.label import Label
 from api.models.raw_item import RawItem
+from api.models.reference_article import ReferenceArticle  # --- Phase A2 ---
 from api.models.signal import Signal
 from api.models.source import Source
 from api.models.story import Story, StoryItem
@@ -23,6 +24,7 @@ __all__ = [
     "GazetteerEntry",
     "Label",
     "RawItem",
+    "ReferenceArticle",  # --- Phase A2 ---
     "Signal",
     "Source",
     "Story",

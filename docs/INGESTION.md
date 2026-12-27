@@ -30,10 +30,137 @@ identically regardless of source type.
 | `YouTubeConnector` | a channel's or search query's recent videos + top-level comments | API key | `YOUTUBE_API_KEY` unset |
 | `TelegramConnector` | one **public** channel's recent messages | Telethon user session (`api_id`/`api_hash`/session string) | any of `TELEGRAM_API_ID`/`TELEGRAM_API_HASH`/`TELEGRAM_SESSION_STRING` unset |
 | `FixtureConnector` | `fixtures/synthetic_items.jsonl` | none | — (always enabled; this is the no-API-keys demo path) |
+| `GdeltConnector` (Phase A2) | GDELT DOC 2.0 article search, filtered to India + one language | none | — (always enabled; rate-limited, not key-gated) |
+| `BlueskyConnector` (Phase A2) | one Bluesky author feed, or (with credentials) one keyword search | none for an author feed; app password for search | search only: `BLUESKY_HANDLE`/`BLUESKY_APP_PASSWORD` unset (author feeds always run) |
+| `ReferenceFeedConnector` (Phase A2) | one fact-checker/official-source RSS feed | none | — (always enabled; writes to `reference_articles`, not `raw_items` — see below) |
 
 A disabled connector logs one line (`"... connector ... disabled: ... not set"`)
 and returns `[]`; nothing else breaks, and `worker.tasks.ingest.ingest_source`
 records no error for it.
+
+### Reddit / YouTube Data API / X status (December 2026)
+
+Verified by the owner: **Reddit** closed self-service API key creation in
+November 2025, stopped accepting new API requests on 31 October 2026, and
+ended RSS feeds on 13 November 2026 — `RedditConnector` stays exactly as
+Phase A built it (for existing/approved credentials; a comment in
+`config/sources.yaml` records this), but no new key can be obtained today.
+**YouTube Data API v3** needs Google Cloud billing the owner can't currently
+set up. **X's API** is paid. None of this changes any connector's code —
+Phase A2 only *adds* key-less alternatives (below) alongside them.
+
+## Phase A2: free sources
+
+The sources below need no API key (GDELT, Google News RSS, YouTube channel
+RSS, reference feeds) or at most a free account's app password (Bluesky
+search). Every URL/channel id/account handle in `config/sources.yaml` was
+fetched or resolved live and confirmed real before being added.
+
+### GDELT DOC 2.0 API (`GdeltConnector`)
+
+Article search over GDELT's global news index (`api.gdeltproject.org`,
+`mode=ArtList`, JSON), filtered to India (`sourcecountry:IN`) and to one of
+English/Hindi/Gujarati (`sourcelang:...`). GDELT returns article
+**metadata only** — title, URL, domain, language, seen date — never the
+article body; `text` is the title alone, and this connector never fetches
+the linked publisher page. GDELT's own `language` field (a full name like
+`"Hindi"`) is mapped to the contract's `Language`; anything else is
+dropped.
+
+- **Rate limit:** at most one request every 5 seconds (`GDELT_MIN_INTERVAL_SECONDS`,
+  default `5.0`), enforced by a Redis-backed shared limiter
+  (`ingestion/ratelimit.RedisRateLimiter`) so this holds across every Celery
+  worker process, not just within one.
+- **Adding queries:** edit `config/sources.yaml`'s `gdelt:` entries — `query`
+  is a GDELT query string (district/city names plus topic terms, combined
+  with `OR`/`AND`), `gdelt_language` is `en`/`hi`/`gu`. Add a new entry
+  (ideally per language, since one `sourcelang:` applies per request) and
+  re-run `make sources-sync`.
+- **Not verified live in this sandbox**: GDELT's own server was reachable
+  but flaky — most connection attempts reset mid-TLS-handshake, though one
+  real request/response round trip did complete (a genuine `429 Too Many
+  Requests`, proving reachability) during this phase's own `make
+  ingest-once-free` run. See docs/DECISIONS.md PA2-004.
+
+### Google News RSS search (through `RssConnector`, no new connector)
+
+`config/sources.yaml`'s `rss:` entries pointing at
+`https://news.google.com/rss/search?q=...&hl=<locale>-IN&gl=IN&ceid=IN:<lang>`
+(verified live for `en`/`hi`/`gu`). `clean_google_news_titles: true` strips
+the `" - <Publisher Name>"` suffix Google always appends to each entry's
+title (a per-source opt-in flag — every other RSS source is unaffected);
+the outbound `<link>` (Google's own redirect link, which resolves to the
+original publisher article) is kept as-is. `RssConnector` also follows
+redirects now (`follow_redirects=True`) since the Hindi-locale query
+302-redirects before serving the feed.
+
+- **Adding queries:** edit the `q=` parameter (URL-encode it) to add more
+  cities/keywords, or add a new entry per language/topic; re-run
+  `make sources-sync`.
+
+### YouTube channel RSS feeds (through `RssConnector`, no key)
+
+`https://www.youtube.com/feeds/videos.xml?channel_id=<id>` — video title and
+description only, no key, no quota, **no comments** (unlike the key-gated
+`YouTubeConnector` above, which fetches comments via the Data API). Marked
+with `config.platform: youtube_rss` (a provenance marker only, no code
+branches on it). Five channels verified live by name match in this phase:
+VTV Gujarati News and Beyond, News18 Gujarati, ABP Asmita, TV9 Gujarati
+(all Gujarati-language), and News18 Hindi.
+
+- **Adding a channel:** find its `channel_id` (`UC...`) — e.g. from the
+  channel's page source or a trusted third-party lookup — then verify it
+  yourself by actually fetching `https://www.youtube.com/feeds/videos.xml
+  ?channel_id=<id>` and confirming the `<title>` matches the channel before
+  adding it to `config/sources.yaml`; never guess a channel id.
+
+### Bluesky (`BlueskyConnector`)
+
+Author feeds of configured public accounts (`actor:` in `config/sources.yaml`)
+need no login and always run, via the public AppView
+(`public.api.bsky.app`). Keyword search (`search_query:`) needs a free
+account's app password (`BLUESKY_HANDLE`/`BLUESKY_APP_PASSWORD` — create one
+at <https://bsky.app> → Settings → App passwords) and is a clean no-op
+without it. Only the post author's **DID** is ever hashed into
+`author_handle_hash`; handle, display name and avatar are read and
+discarded (never stored) — see docs/DECISIONS.md PA2-005 for why `url` is
+left unset and `external_id` uses the post's `cid` rather than its AT-proto
+`uri` (which structurally embeds the author's DID).
+
+- **Adding an account:** verify the handle resolves to a real, intended
+  account first (e.g. `https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=<handle>`)
+  — a custom-domain handle (like `boomlive.in`) is a strong authenticity
+  signal (Bluesky only grants it to an account that's proven DNS control of
+  that domain). Then add `actor: "<handle-or-did>"` under `bluesky:` and
+  re-run `make sources-sync`.
+
+### Fact-checker / official-source reference feeds (`ReferenceFeedConnector`)
+
+RSS from Indian fact-checkers and official sources (Alt News, BOOM Live,
+Factly, PIB), marked `role: reference` on an ordinary `rss:` entry (**not**
+a new source type). **These are evidence for the verification agents, not
+content to detect stories in**: `ReferenceFeedConnector` writes straight to
+a new `reference_articles` table, never `raw_items` — never enriched, never
+clustered, never sampled for labelling (see docs/CONTRACTS.md). A future
+agents-phase `EvidenceSearch` implementation is expected to query this
+table (today still `contracts.fakes.FakeEvidenceSearch`).
+
+- **Adding a feed:** verify the feed URL live first (fetch it, confirm it
+  parses as RSS/Atom and the `<title>`/items look right), then add it under
+  `rss:` with `role: reference`; re-run `make sources-sync`.
+- Sends a descriptive `User-Agent` (`INGESTION_CONTACT_URL`) since several
+  of these sites' WAFs reject a generic library `User-Agent` outright (see
+  docs/DECISIONS.md PA2-010); one site (PIB) rejects several *other*
+  User-Agent conventions too (PA2-011) — this is isolated per-source like
+  any other connector failure, not a blocker for the rest.
+
+### `make ingest-once-free`
+
+One live cycle over only the key-less sources (GDELT, Google News RSS,
+YouTube channel RSS, Bluesky author feeds, reference feeds) — no API keys
+needed at all (Bluesky search still needs its app password). Unlike
+`ingest-once`, it isolates one source's live failure from the rest so a
+single provider issue doesn't abort the whole report.
 
 ## Required environment variables
 
@@ -47,6 +174,9 @@ See `.env.example` for the full list with defaults. Summary:
 | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` | `RedditConnector` | Only to enable Reddit |
 | `YOUTUBE_API_KEY`, `YOUTUBE_DAILY_QUOTA_LIMIT` | `YouTubeConnector` | Only to enable YouTube |
 | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_STRING` | `TelegramConnector` | Only to enable Telegram |
+| `INGESTION_CONTACT_URL` | `GdeltConnector`, `ReferenceFeedConnector` (User-Agent) | No (default is a placeholder; set it to your own project URL) |
+| `GDELT_MIN_INTERVAL_SECONDS` | `GdeltConnector`'s shared rate limiter | No (default `5.0`) |
+| `BLUESKY_HANDLE`, `BLUESKY_APP_PASSWORD` | `BlueskyConnector` (keyword search only) | Only to enable Bluesky keyword search; author feeds need neither |
 
 ### Getting each API key
 
@@ -130,6 +260,17 @@ See `.env.example` for the full list with defaults. Summary:
   `test_youtube_connector.py` and `test_telegram_connector.py` each include a
   "never leaks" test that asserts the invented raw handle/display name used in
   that connector's fixture never appears in any built `RawItem`'s JSON dump.
+- **Phase A2:** `BlueskyConnector` hashes only the post author's DID (an
+  opaque identifier, like `YouTubeConnector`'s `authorChannelId`) — handle,
+  display name and avatar are read off the same API response and discarded.
+  It goes one step further than every other connector: since there's no
+  public Bluesky web link for a post that doesn't embed either the DID or
+  the handle, `url` is left unset entirely and `external_id` uses the post's
+  content-derived `cid` instead, so the DID never appears anywhere outside
+  its own salted hash (see docs/DECISIONS.md PA2-005).
+  `worker/tests/ingestion/test_bluesky_connector.py::
+  test_bluesky_never_leaks_handle_displayname_or_avatar` and
+  `test_bluesky_never_embeds_the_did_in_url_or_external_id` cover both.
 
 ## Language detection
 
@@ -152,6 +293,18 @@ de-dup guard: `ingestion/store.insert_raw_items` issues a bare
 `INSERT ... ON CONFLICT DO NOTHING RETURNING id`, which both skips any
 conflicting row (whichever constraint it hits) and tells the caller exactly
 which ids were newly inserted — nothing here ever raises on a duplicate.
+`reference_articles` uses the same `content_hash` approach via its own
+`content_hash` UNIQUE column and `ingestion/store.insert_reference_articles`
+(a separate table, but the identical bare-`ON CONFLICT DO NOTHING` pattern).
+
+**Phase A2:** `build_raw_item` now also guards `external_id` itself —
+`raw_items.external_id` is `VARCHAR(300)`, and some real feeds' ids exceed
+that (Google News RSS's opaque `<guid>` tokens, found by actually running
+`make ingest-once-free` against the live feed, not a fixture). An
+over-length `external_id` is replaced with a deterministic
+`sha256:<hex>` string (`ingestion/hashing.safe_external_id`) before it ever
+reaches a `RawItem`, so the same item always maps to the same stored id
+across repeated fetches — see docs/DECISIONS.md PA2-009.
 
 ## Scheduling
 
@@ -188,6 +341,21 @@ youtube:
 telegram:
   - name: "A public channel"
     channel: "@public_channel_username"
+# --- Phase A2 ---
+gdelt:
+  - name: "A GDELT query"
+    query: "City OR District AND (topic1 OR topic2)"   # verify GDELT's query syntax
+    gdelt_language: en                                  # en | hi | gu
+bluesky:
+  - name: "An author feed"
+    actor: "handle.bsky.social"        # or a did:plc:... — verify it resolves first
+  - name: "A keyword search"
+    search_query: "some search terms"  # only runs with BLUESKY_HANDLE/BLUESKY_APP_PASSWORD
+# A Google News RSS search or YouTube channel RSS feed is just another `rss:`
+# entry (see the two sections above for the URL patterns and the
+# `clean_google_news_titles`/`platform` config flags). A fact-checker/
+# official-source feed is also an `rss:` entry, with `role: reference`.
+# --- end Phase A2 ---
 ```
 
 Each source gets a stable id derived from `(type, name)`
@@ -200,5 +368,9 @@ editing the file is always safe (upsert, never a duplicate row).
 - `make ingest-once` — one live cycle over every active source (hits real
   APIs; needs whichever credentials are configured — any without them are
   skipped, logged, harmless).
+- `make ingest-once-free` — **Phase A2.** One live cycle over only the
+  key-less sources (GDELT, Google News RSS, YouTube channel RSS, Bluesky
+  author feeds, reference feeds); isolates one source's live failure from
+  the rest.
 - `make ingest-fixtures` — replay `fixtures/synthetic_items.jsonl` through the
   real pipeline; needs no API keys at all, safe to run repeatedly (idempotent).

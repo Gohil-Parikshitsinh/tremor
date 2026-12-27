@@ -41,6 +41,14 @@ def _entry_url_or_handle(
         return None, entry.get("channel_id") or entry.get("query")
     if source_type == "telegram":
         return None, entry["channel"]
+    # --- Phase A2 ---
+    if source_type == "gdelt":
+        # No natural "handle" for a GDELT query; the language it targets is
+        # the closest thing, surfaced for admin visibility (`sources.handle`).
+        return None, entry.get("gdelt_language")
+    if source_type == "bluesky":
+        return None, entry.get("actor") or entry.get("search_query")
+    # --- end Phase A2 ---
     raise ValueError(f"unknown source type: {source_type!r}")
 
 
@@ -58,13 +66,25 @@ def _entry_settings(source_type: SourceType, entry: dict[str, Any]) -> dict[str,
             extra["query"] = entry["query"]
     elif source_type == "telegram":
         extra["channel"] = entry["channel"]
+    # --- Phase A2 --- `gdelt`'s query string is re-included here because
+    # "query" is already in `known_top_level` above (shared with YouTube's
+    # search-query entries) and so excluded from the generic `extra` capture
+    # by default; every other new field (`gdelt_language`, `actor`,
+    # `search_query`, `role`, `platform`, `clean_google_news_titles`) is *not*
+    # in `known_top_level`, so it already flows into `config` generically —
+    # no special-casing needed for those.
+    elif source_type == "gdelt":
+        extra["query"] = entry["query"]
+    # --- end Phase A2 ---
     return extra
 
 
 def load_sources_yaml(path: str | Path) -> list[SourceConfig]:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     configs: list[SourceConfig] = []
-    for source_type in ("rss", "reddit", "youtube", "telegram"):
+    for source_type in (
+        "rss", "reddit", "youtube", "telegram", "gdelt", "bluesky"  # --- Phase A2 ---
+    ):
         for entry in raw.get(source_type) or []:
             url, handle = _entry_url_or_handle(source_type, entry)
             configs.append(

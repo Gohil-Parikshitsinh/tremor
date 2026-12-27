@@ -45,6 +45,7 @@ class RssConnector:
         last_modified: str | None = None,
         timeout: float = _FEED_TIMEOUT_SECONDS,
         transport: httpx.AsyncBaseTransport | None = None,
+        strip_title_suffix: bool = False,
     ) -> None:
         self._source_id = source_id
         self._feed_url = feed_url
@@ -57,6 +58,14 @@ class RssConnector:
         self.etag = etag
         self.last_modified = last_modified
         self.not_modified = False
+        # --- Phase A2 --- per-source opt-in (`config.clean_google_news_titles`
+        # in config/sources.yaml), default False so every existing feed's
+        # behaviour is exactly unchanged: Google News RSS titles are always
+        # "<headline> - <Publisher Name>"; stripping that suffix would
+        # silently mangle a title with a genuine " - " in it for any other
+        # feed, so this only ever runs where a source has opted in. See
+        # docs/DECISIONS.md PA2-007.
+        self._strip_title_suffix = strip_title_suffix
 
     async def fetch(self, since: datetime) -> list[RawItem]:
         headers: dict[str, str] = {}
@@ -67,7 +76,7 @@ class RssConnector:
 
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
+                timeout=self._timeout, transport=self._transport, follow_redirects=True
             ) as client:
                 response = await client.get(self._feed_url, headers=headers)
         except httpx.HTTPError as exc:
@@ -107,6 +116,11 @@ class RssConnector:
                 dropped += 1
                 continue
             title = entry.get("title", "")
+            if self._strip_title_suffix and " - " in title:
+                # Google News RSS always appends " - <Publisher Name>" to the
+                # headline; split on the *last* " - " since a genuine headline
+                # can itself contain a hyphenated clause.
+                title = title.rsplit(" - ", 1)[0].strip()
             summary = entry.get("summary", "") or entry.get("description", "")
             raw_text = f"{title}\n{summary}".strip()
             if not raw_text:

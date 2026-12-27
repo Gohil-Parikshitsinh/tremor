@@ -668,3 +668,211 @@ take the identical advisory lock as its first statement, for the whole merge
 pass (not just one pair) — the two task types now fully serialize against
 each other, not just against each other's own kind, with no added migration
 or schema change needed.
+
+# --- Phase A2: free sources ---
+
+## PA2-001 — a Redis-backed shared rate limiter for GDELT, not an in-process one
+
+GDELT's own etiquette asks API users for at most one DOC API request every 5
+seconds; `GdeltConnector` can run from any Celery worker process, and more
+than one process can poll its `gdelt:` sources in the same window. An
+in-process limiter (the pattern `ingestion/quota.DailyQuota` already uses for
+YouTube, with its own documented limitation at PA-009) can't coordinate
+across processes. `ingestion/ratelimit.RedisRateLimiter` instead reserves a
+slot atomically in Redis (a Lua script does the read-modify-write, avoiding
+the race a plain GET-then-SET would have across processes): every caller is
+handed the wall-clock time it's allowed to proceed, spaced at least the
+configured interval after the previously-reserved slot, and sleeps until
+then. Verified directly (not just by construction): two separate
+`RedisRateLimiter` instances against the same real local Redis, racing via
+`asyncio.gather`, are provably spaced apart by the full interval
+(`worker/tests/ingestion/test_gdelt_connector.py::
+test_redis_rate_limiter_spaces_out_concurrent_callers`), while a single
+caller with no contention is not delayed at all.
+
+## PA2-002 — `build_raw_item` gets an optional `language_override`
+
+GDELT's DOC API reports each article's own source language (a human-readable
+name like "Hindi"/"Gujarati"), which is far more reliable for a short news
+title than running the existing script/heuristic `detect_language` over it
+— titles are exactly the short, low-signal text PA-004 already documents as
+the hard case for `detect_language`'s English/other-language margin check.
+Rather than duplicate `build_raw_item`'s normalisation/hashing logic in
+`GdeltConnector`, added one optional keyword-only parameter,
+`language_override: Language | None = None`, defaulting to `None` so every
+existing caller (RSS, Reddit, YouTube, Telegram, the fixture connector) is
+unaffected and still gets `detect_language`'s existing behaviour; only
+`GdeltConnector` passes a value, mapped from GDELT's own `language` field
+(dropping the article if GDELT's language doesn't map to `en`/`hi`/`gu`).
+
+## PA2-003 — GDELT: title-only `text`, never the publisher page
+
+The brief for this phase, and GDELT's own API, are explicit that DOC 2.0
+returns article *metadata* (title, URL, domain, language, seen date), never
+the article body. `GdeltConnector` stores the title alone as `RawItem.text`
+and never issues a second request to the linked publisher URL to recover a
+body — both because the brief forbids it (respecting publishers' own access
+controls/paywalls/robots rules, which this phase never bypasses) and because
+GDELT's DOC API is the only endpoint this connector is rate-limited and
+etiquette-approved to call.
+
+## PA2-004 — GDELT/Bluesky host reachability in this validation sandbox
+
+This sandbox's network is allow-listed per host (see PA-007 for the same
+constraint affecting Phase A's own RSS verification). Requested and the
+owner approved adding `api.gdeltproject.org`, `public.api.bsky.app`,
+`bsky.social`, `news.google.com`, `www.youtube.com`, `www.altnews.in`,
+`www.boomlive.in`, `factly.in`, `pib.gov.in`/`www.pib.gov.in` to the
+`tremor-ingestion` environment (the same one PA-007/PB-006 already use).
+Every one of those hosts was reachable and returned a real, parseable
+response. `api.gdeltproject.org` is a special case: most attempts had its
+TLS handshake reset mid-exchange, but one later attempt (made during the
+real `make ingest-once-free` run, via `GdeltConnector` itself, not a manual
+curl) completed a full round trip and got back a genuine `429 Too Many
+Requests` from GDELT's own server — proof the host is reachable from this
+sandbox, just intermittently, and that repeated manual verification
+requests against it during this same session had already used up its rate
+budget by the time the real connector ran. A later retry (after a 60s wait)
+reset again, consistent with "reachable but flaky from this egress range,"
+not a hard block; no further retries were made against GDELT after that,
+respecting its own rate limit rather than hammering it to get a clean
+result. `GdeltConnector`'s live endpoint is recorded as "partially verified
+live" (one real request/response round trip observed, including the correct
+JSON error shape) in the final report, not "not verified" — but a fully
+successful article-returning response was never captured live in this
+sandbox; it is fully fixture-tested regardless, and its query-building/
+rate-limit/language-mapping logic needs no live GDELT response to exercise.
+
+## PA2-005 — Bluesky: no `url`, external_id from `cid`, never the DID
+
+Every existing connector builds `RawItem.url`/`external_id` from the
+**post's** own identifier, never the author's, even an opaque one —
+`YouTubeConnector` hashes `authorChannelId` for `author_handle_hash` but
+builds `url` from `videoId`/comment id alone. AT Protocol's addressing
+scheme makes this harder for Bluesky: a post's only canonical identifier,
+`uri`, is literally `at://<author DID>/app.bsky.feed.post/<rkey>` — it
+structurally embeds the author's DID, and there is no public `bsky.app` web
+link for a post that doesn't require either the DID or the handle in the
+path. Rather than embed the DID anywhere outside its own salted hash
+(`author_handle_hash`), `BlueskyConnector` uses the post's `cid` (a hash of
+the post's own content, not author-derived) as `external_id` and leaves
+`url` unset. This trades away a clickable link for Bluesky items in exchange
+for matching this project's existing "never embed any author identifier,
+opaque or not, outside its hash" pattern exactly;
+`test_bluesky_never_embeds_the_did_in_url_or_external_id` and
+`test_bluesky_never_leaks_handle_displayname_or_avatar` both assert this
+directly against built `RawItem`s.
+
+## PA2-006 — `ReferenceFeedConnector` reuses the shared helpers directly, not `build_raw_item`
+
+`build.build_raw_item` returns a `contracts.models.RawItem` — the wrong
+shape for a `reference_articles` row (no `author_handle_hash`, a nullable
+`language` instead of a required one, a `claims` field `RawItem` doesn't
+have). Rather than force reference articles through a `RawItem`-shaped
+function (or add a `reference`-flavoured branch inside `build_raw_item`
+itself, which would have mixed two different storage destinations into one
+shared helper), `ReferenceFeedConnector` calls `normalise_text`,
+`detect_language` and `compute_content_hash` directly and builds a
+`worker.ingestion.store.ReferenceArticleRecord` — the same reuse-not-
+duplication principle `build_raw_item` itself follows, just at a finer
+grain. One deliberate behavioural difference from `RawItem`: an article
+`detect_language` can't confidently place is still kept (`language=None`)
+rather than dropped — a fact-check article is evidence regardless of
+whether its language is machine-identifiable, unlike a `RawItem` destined
+for the language-gated detection pipeline.
+
+## PA2-007 — `RssConnector` gets `follow_redirects=True` and an opt-in title-suffix strip
+
+Two small, backwards-compatible additions needed to actually use Google News
+RSS search through the existing `RssConnector` rather than a new one:
+
+1. **`follow_redirects=True`** on its `httpx.AsyncClient`. Verified live
+   that Google News's Hindi-locale search URL (`hl=hi-IN`) 302-redirects
+   before serving the feed, while the English and Gujarati locales
+   (`hl=en-IN`/`hl=gu-IN`) returned the feed directly — `httpx` does not
+   follow redirects by default, so without this the Hindi query would
+   silently parse to zero entries (a 302 body isn't a feed) rather than
+   erroring, which would have gone unnoticed. No existing feed in
+   `config/sources.yaml` redirects, so this is a pure capability add, not a
+   behaviour change, for every current source — confirmed by re-running the
+   full existing `test_rss_connector_*` suite unchanged after adding it.
+2. **`strip_title_suffix` (constructor kwarg, default `False`)**, surfaced
+   as `config.clean_google_news_titles` in `config/sources.yaml`. Google
+   News RSS always appends `" - <Publisher Name>"` to every entry's title;
+   stripping it (on the *last* `" - "` occurrence, so a headline with its
+   own hyphenated clause isn't mis-split) only runs for a source that opts
+   in, so every other feed's titles are byte-for-byte unchanged.
+
+## PA2-008 — Reddit/YouTube/X status recorded, connectors left exactly as built
+
+Per the owner's December 2026 verification: Reddit closed self-service API
+key creation in November 2025, stopped accepting new API requests on 31
+October 2026, and ended RSS feeds on 13 November 2026; YouTube Data API
+needs Google Cloud billing the owner cannot currently set up; X's API is
+paid. None of this changes `RedditConnector`/`YouTubeConnector`/
+`TelegramConnector` themselves — they stay exactly as Phase A built them
+(same code, same `config/sources.yaml` entries, same "disabled without
+credentials" behaviour) so existing or future approved credentials still
+work with no code change. `config/sources.yaml` gets one comment above the
+`reddit:` block recording this status; nothing is deleted or disabled in
+code.
+
+## PA2-009 — `external_id` is hashed down when a real feed's id is too long
+
+`make ingest-once-free`'s own live run against the real Google News RSS
+feeds (not a fixture) surfaced a genuine bug: Google News RSS `<guid>`
+values are long opaque base64-ish tokens, routinely well past
+`raw_items.external_id`'s `VARCHAR(300)` column width, so the batch insert
+failed outright (`DataError: value too long for type character
+varying(300)`) instead of being dropped cleanly like any other malformed
+entry. `worker.ingestion.hashing.safe_external_id` (used from
+`build_raw_item`, the one shared path every connector goes through) passes
+a short id through unchanged and replaces a too-long one with a
+deterministic `sha256:<hex>` string instead — short enough for the column,
+and stable across repeated fetches of the same item, so `(source_id,
+external_id)`'s de-duplication guarantee still holds. Caught by actually
+running the live cycle rather than only fixture tests (none of which
+happened to carry an over-length id); a regression test with an
+over-length id now exists alongside `build_raw_item`'s other tests.
+
+## PA2-010 — `ReferenceFeedConnector` sends a descriptive `User-Agent`
+
+`make ingest-once-free`'s own live run surfaced a second real issue (after
+PA2-009): BOOM Live's feed (`www.boomlive.in/feed`) returned `403 Forbidden`
+for `httpx`'s default `User-Agent` (`python-httpx/...`), while an otherwise
+identical request with a descriptive `User-Agent` (contact URL included, per
+this phase's "respect each provider" rule) returned `200` — confirmed with
+side-by-side `curl -A` requests against the live endpoint, not guessed.
+`ReferenceFeedConnector` now always sends one (`user_agent` constructor
+param, wired from `IngestionSettings.ingestion_contact_url` in
+`_build_connector`); also added `follow_redirects=True` to it, matching
+`RssConnector`'s own PA2-007 fix, since PIB's feed URL redirects
+(`pib.gov.in` -> `www.pib.gov.in`) the same way Google News's Hindi locale
+does.
+
+## PA2-011 — PIB's RSS endpoint's WAF rejects several otherwise-fine User-Agent strings
+
+Diagnosed live, not guessed: PIB's `www.pib.gov.in` RSS endpoint returns
+`403` for a `User-Agent` containing `www.` **or** a URL with a `://`
+scheme separator (tried `(+https://...)`, `(contact: https://...)`, and
+`www.example.com` — all `403`; the bare domain `github.com/tremor-project/
+tremor` with no scheme, and a UA with no URL-shaped substring at all, both
+returned `200`), while `curl`'s own bare default `User-Agent` and a
+browser-like one are allowed. This reads as a generic (and fairly blunt)
+anti-SSRF/injection WAF rule on this one government site blocking anything
+that merely *looks like* a URL in a header, not a deliberate block of
+automated clients as such — BOOM Live/Alt News/Factly's own feeds all
+accept `ReferenceFeedConnector`'s normal descriptive, URL-bearing
+`User-Agent` fine (see PA2-010).
+
+**Decision:** left `ReferenceFeedConnector`'s `User-Agent` as-is (one
+consistent, honest, descriptive string across every reference source,
+contact URL included) rather than add a per-host User-Agent override to
+work around one site's idiosyncratic WAF rule — that's overfitting a
+general-purpose connector to one quirky target. The existing per-source
+error isolation (`sources.last_error`, never crashes the fan-out) already
+covers this correctly for the real Celery path; `ingestion/cli.py`'s
+`_ingest_once_free` command (new in this phase) got the same per-source
+try/except so a live run still reports every other source's real count
+when one source's provider rejects the request, instead of aborting the
+whole command.

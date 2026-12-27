@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-source_type_enum = sa.Enum("rss", "reddit", "youtube", "telegram", name="source_type")
+# --- Phase A2: free sources ---
+# "gdelt" and "bluesky" added by Phase A2's migration
+# (api/migrations/versions/<rev>_gdelt_bluesky_source_types_reference_articles.py).
+# --- end Phase A2 ---
+source_type_enum = sa.Enum(
+    "rss", "reddit", "youtube", "telegram", "gdelt", "bluesky", name="source_type"
+)
 language_enum = sa.Enum("en", "hi", "gu", "hinglish", name="language")
 place_kind_enum = sa.Enum("state", "district", "city", "town", "area", name="place_kind")
 signal_type_enum = sa.Enum(

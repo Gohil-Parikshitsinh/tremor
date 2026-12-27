@@ -11,9 +11,9 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from contracts.models import RawItem
+from contracts.models import Language, RawItem
 
-from worker.ingestion.hashing import compute_content_hash, hash_author_handle
+from worker.ingestion.hashing import compute_content_hash, hash_author_handle, safe_external_id
 from worker.ingestion.language import detect_language
 from worker.ingestion.text import normalise_text
 
@@ -28,6 +28,7 @@ def build_raw_item(
     published_at: datetime,
     collected_at: datetime,
     salt: str,
+    language_override: Language | None = None,
 ) -> RawItem | None:
     """Build a `RawItem`, or return `None` if it should be dropped.
 
@@ -35,19 +36,26 @@ def build_raw_item(
     text left after normalisation, or when `detect_language` can't map it to a
     supported `Language`. Callers are expected to count drops for their own
     logging (see each connector's `fetch`).
+
+    `language_override`: Phase A2's `GdeltConnector` passes this (skipping
+    `detect_language` entirely) because GDELT reports each article's own
+    source language, which is more reliable for short titles than running
+    `detect_language` over them — see docs/DECISIONS.md PA2-002. Every other
+    caller leaves this `None` and gets the existing script/heuristic
+    detection, unchanged.
     """
     text = normalise_text(raw_text)
     if not text:
         return None
 
-    language = detect_language(text)
+    language = language_override or detect_language(text)
     if language is None:
         return None
 
     return RawItem(
         id=uuid4(),
         source_id=source_id,
-        external_id=external_id,
+        external_id=safe_external_id(external_id),
         url=url,
         author_handle_hash=(
             hash_author_handle(author_handle, salt=salt) if author_handle else None

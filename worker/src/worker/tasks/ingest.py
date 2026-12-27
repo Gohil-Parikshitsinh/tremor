@@ -21,16 +21,26 @@ import httpx
 from contracts.interfaces import Connector
 
 from worker.app import app
+from worker.config import get_settings as get_worker_settings
 from worker.ingestion import store
 from worker.ingestion.config import get_ingestion_settings
+from worker.ingestion.connectors.bluesky import BlueskyAuthError, BlueskyConnector
 from worker.ingestion.connectors.fixture import FixtureConnector, fixture_source_keys
+from worker.ingestion.connectors.gdelt import GdeltConnector
 from worker.ingestion.connectors.reddit import RedditAuthError, RedditConnector
+from worker.ingestion.connectors.reference import ReferenceFeedConnector
 from worker.ingestion.connectors.rss import RssConnector
 from worker.ingestion.connectors.telegram import TelegramConnector
 from worker.ingestion.connectors.youtube import YouTubeAuthError, YouTubeConnector
 from worker.ingestion.quota import DailyQuota
+from worker.ingestion.ratelimit import RedisRateLimiter
 
 logger = logging.getLogger(__name__)
+
+# --- Phase A2 --- one shared GDELT rate limiter key per process (its state
+# lives in Redis, not here, so it's shared across worker processes too).
+_GDELT_RATE_LIMIT_KEY = "tremor:ratelimit:gdelt"
+# --- end Phase A2 ---
 
 _BACKFILL_WINDOW = timedelta(hours=48)
 _MAX_RETRIES = 3
@@ -55,7 +65,11 @@ def _run[T](coro: Coroutine[Any, Any, T]) -> T:
 _TRANSIENT_EXCEPTIONS = (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError)
 
 
-def _build_connector(source_row: Any, settings: Any) -> Connector | None:
+def _build_connector(source_row: Any, settings: Any) -> Connector | ReferenceFeedConnector | None:
+    # `ReferenceFeedConnector` doesn't satisfy `contracts.interfaces.Connector`
+    # (its `fetch()` returns `list[store.ReferenceArticleRecord]`, not
+    # `list[RawItem]`) by design — see docs/DECISIONS.md PA2-006 — hence the
+    # explicit union return type here instead of just `Connector | None`.
     source_type = source_row.type
     config: dict[str, Any] = source_row.config or {}
     salt = settings.require_author_hash_salt()
@@ -63,13 +77,61 @@ def _build_connector(source_row: Any, settings: Any) -> Connector | None:
     if source_type == "rss":
         if not source_row.url:
             return None
+        # --- Phase A2 --- fact-checker/official-source feeds are marked by
+        # `config.role: "reference"` (not a new SourceType — see
+        # worker/src/worker/ingestion/connectors/reference.py's own
+        # docstring); everything else is the existing RssConnector path,
+        # unchanged, optionally with Google News's title-suffix cleanup flag.
+        if config.get("role") == "reference":
+            return ReferenceFeedConnector(
+                source_id=source_row.id,
+                feed_url=source_row.url,
+                etag=config.get("etag"),
+                last_modified=config.get("last_modified"),
+                user_agent=f"tremor-ingestion/0.1 (+{settings.ingestion_contact_url})",
+            )
         return RssConnector(
             source_id=source_row.id,
             feed_url=source_row.url,
             salt=salt,
             etag=config.get("etag"),
             last_modified=config.get("last_modified"),
+            strip_title_suffix=bool(config.get("clean_google_news_titles")),
         )
+        # --- end Phase A2 ---
+    # --- Phase A2 ---
+    if source_type == "gdelt":
+        query = config.get("query")
+        gdelt_language = config.get("gdelt_language")
+        if not query or not gdelt_language:
+            return None
+        worker_settings = get_worker_settings()
+        return GdeltConnector(
+            source_id=source_row.id,
+            salt=salt,
+            query=query,
+            gdelt_language=gdelt_language,
+            limiter=RedisRateLimiter(
+                redis_url=worker_settings.redis_url,
+                key=_GDELT_RATE_LIMIT_KEY,
+                min_interval_seconds=settings.gdelt_min_interval_seconds,
+            ),
+            user_agent=f"tremor-ingestion/0.1 (+{settings.ingestion_contact_url})",
+        )
+    if source_type == "bluesky":
+        actor = config.get("actor")
+        search_query = config.get("search_query")
+        if not actor and not search_query:
+            return None
+        return BlueskyConnector(
+            source_id=source_row.id,
+            salt=salt,
+            actor=actor,
+            search_query=search_query,
+            handle=settings.bluesky_handle,
+            app_password=settings.bluesky_app_password,
+        )
+    # --- end Phase A2 ---
     if source_type == "reddit":
         subreddit = config.get("subreddit") or source_row.handle
         if not subreddit:
@@ -137,11 +199,29 @@ async def _ingest_source_async(source_id: UUID) -> dict[str, Any]:
             return {"source_id": str(source_id), "error": "missing config"}
 
         since = source_row.last_fetched_at or (datetime.now(UTC) - _BACKFILL_WINDOW)
-        items = await connector.fetch(since)
-        new_ids = await store.insert_raw_items(session, items)
+
+        # --- Phase A2 --- fact-checker/official-source feeds are evidence
+        # for the future verification agents, never content for story/signal
+        # detection: they go to `reference_articles`, never `raw_items`, and
+        # are never handed off to `worker.tasks.enrich_item` (see
+        # docs/CONTRACTS.md and ingestion/connectors/reference.py). Branching
+        # on `isinstance(connector, ...)` before calling `.fetch()` (rather
+        # than after) lets each branch's `.fetch()` call keep its own
+        # precise return type (`list[ReferenceArticleRecord]` vs.
+        # `list[RawItem]`) instead of a union neither insert function accepts.
+        is_reference = isinstance(connector, ReferenceFeedConnector)
+        if isinstance(connector, ReferenceFeedConnector):
+            reference_items = await connector.fetch(since)
+            new_ids = await store.insert_reference_articles(session, reference_items)
+            fetched_count = len(reference_items)
+        else:
+            raw_items = await connector.fetch(since)
+            new_ids = await store.insert_raw_items(session, raw_items)
+            fetched_count = len(raw_items)
+        # --- end Phase A2 ---
 
         config_update: dict[str, Any] | None = None
-        if isinstance(connector, RssConnector):
+        if isinstance(connector, (RssConnector, ReferenceFeedConnector)):
             config_update = {
                 **(source_row.config or {}),
                 "etag": connector.etag,
@@ -157,8 +237,9 @@ async def _ingest_source_async(source_id: UUID) -> dict[str, Any]:
         )
         await session.commit()
 
-    _send_enrich_tasks(new_ids)
-    return {"source_id": str(source_id), "fetched": len(items), "inserted": len(new_ids)}
+    if not is_reference:
+        _send_enrich_tasks(new_ids)
+    return {"source_id": str(source_id), "fetched": fetched_count, "inserted": len(new_ids)}
 
 
 @app.task(
@@ -191,7 +272,7 @@ def ingest_source(self: Any, source_id: str) -> dict[str, Any]:
             "source %s still failing after %d retries: %s", source_id, _MAX_RETRIES, exc
         )
         return _run(_record_source_error(UUID(source_id), str(exc)))
-    except (RedditAuthError, YouTubeAuthError, ValueError) as exc:
+    except (RedditAuthError, YouTubeAuthError, BlueskyAuthError, ValueError) as exc:
         logger.error("ingest_source(%s) failed: %s", source_id, exc)
         return _run(_record_source_error(UUID(source_id), str(exc)))
     except Exception as exc:  # noqa: BLE001 - isolate this source, never crash the fan-out

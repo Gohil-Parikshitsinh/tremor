@@ -19,6 +19,83 @@ rss:
     url: "https://www.freepressjournal.in/stories.rss"
     language_hint: en
 
+  # --- Phase A2: Google News RSS search (through this same RssConnector;
+  # no new connector) --- one query per language, India edition, combining
+  # major Gujarat cities with rumour/panic/clash/protest terms in that
+  # language. `clean_google_news_titles: true` strips the " - <Publisher>"
+  # suffix Google always appends (see docs/DECISIONS.md PA2-007); the
+  # outbound `<link>` (Google's own redirect link, which resolves to the
+  # original publisher article) is kept as-is. Edit the `q=` query terms to
+  # add more cities/keywords; re-run `make sources-sync` afterwards.
+  - name: "Google News: Gujarat (English)"
+    url: "https://news.google.com/rss/search?q=%28Ahmedabad%20OR%20Surat%20OR%20Vadodara%20OR%20Rajkot%20OR%20Gandhinagar%29%20%28rumour%20OR%20rumor%20OR%20panic%20OR%20clash%20OR%20riot%20OR%20protest%20OR%20curfew%29&hl=en-IN&gl=IN&ceid=IN:en"
+    language_hint: en
+    clean_google_news_titles: true
+  - name: "Google News: Gujarat (Hindi)"
+    url: "https://news.google.com/rss/search?q=%28%E0%A4%85%E0%A4%B9%E0%A4%AE%E0%A4%A6%E0%A4%BE%E0%A4%AC%E0%A4%BE%E0%A4%A6%20OR%20%E0%A4%B8%E0%A5%82%E0%A4%B0%E0%A4%A4%20OR%20%E0%A4%B5%E0%A4%A1%E0%A5%8B%E0%A4%A6%E0%A4%B0%E0%A4%BE%20OR%20%E0%A4%B0%E0%A4%BE%E0%A4%9C%E0%A4%95%E0%A5%8B%E0%A4%9F%29%20%28%E0%A4%85%E0%A4%AB%E0%A4%B5%E0%A4%BE%E0%A4%B9%20OR%20%E0%A4%A6%E0%A4%82%E0%A4%97%E0%A4%BE%20OR%20%E0%A4%9D%E0%A4%A1%E0%A4%BC%E0%A4%AA%20OR%20%E0%A4%B5%E0%A4%BF%E0%A4%B0%E0%A5%8B%E0%A4%A7%20%E0%A4%AA%E0%A5%8D%E0%A4%B0%E0%A4%A6%E0%A4%B0%E0%A5%8D%E0%A4%B6%E0%A4%A8%20OR%20%E0%A4%95%E0%A4%B0%E0%A5%8D%E0%A4%AB%E0%A5%8D%E0%A4%AF%E0%A5%82%29&hl=hi-IN&gl=IN&ceid=IN:hi"
+    language_hint: hi
+    clean_google_news_titles: true
+  - name: "Google News: Gujarat (Gujarati)"
+    url: "https://news.google.com/rss/search?q=%28%E0%AA%85%E0%AA%AE%E0%AA%A6%E0%AA%BE%E0%AA%B5%E0%AA%BE%E0%AA%A6%20OR%20%E0%AA%B8%E0%AB%81%E0%AA%B0%E0%AA%A4%20OR%20%E0%AA%B5%E0%AA%A1%E0%AB%8B%E0%AA%A6%E0%AA%B0%E0%AA%BE%20OR%20%E0%AA%B0%E0%AA%BE%E0%AA%9C%E0%AA%95%E0%AB%8B%E0%AA%9F%29%20%28%E0%AA%85%E0%AA%AB%E0%AA%B5%E0%AA%BE%20OR%20%E0%AA%B9%E0%AB%81%E0%AA%B2%E0%AB%8D%E0%AA%B2%E0%AA%A1%20OR%20%E0%AA%85%E0%AA%A5%E0%AA%A1%E0%AA%BE%E0%AA%AE%E0%AA%A3%20OR%20%E0%AA%B5%E0%AA%BF%E0%AA%B0%E0%AB%8B%E0%AA%A7%20OR%20%E0%AA%95%E0%AA%B0%E0%AB%8D%E0%AA%AB%E0%AB%8D%E0%AA%AF%E0%AB%81%29&hl=gu-IN&gl=IN&ceid=IN:gu"
+    language_hint: gu
+    clean_google_news_titles: true
+
+  # --- Phase A2: YouTube channel RSS feeds (through this same RssConnector;
+  # no key, no quota) --- video title + description only; there are no
+  # comments in these feeds (unlike the key-gated YouTubeConnector below,
+  # which does fetch comments via the Data API). `platform: youtube_rss` is
+  # a config marker only (no code currently branches on it; it documents
+  # provenance for anyone reading `sources.config`).
+  - name: "YouTube RSS: VTV Gujarati News and Beyond"
+    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCMX41X1am8oYxT336dqk4sA"
+    language_hint: gu
+    platform: youtube_rss
+  - name: "YouTube RSS: News18 Gujarati"
+    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCqfX_f4rBbPhq_KESE4saCA"
+    language_hint: gu
+    platform: youtube_rss
+  - name: "YouTube RSS: ABP Asmita"
+    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UC3C6_1ETXfE807LltDbKYxg"
+    language_hint: gu
+    platform: youtube_rss
+  - name: "YouTube RSS: TV9 Gujarati"
+    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCeJWZgSMlzqYEDytDnvzHnw"
+    language_hint: gu
+    platform: youtube_rss
+  - name: "YouTube RSS: News18 Hindi"
+    url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCn1P85eKDEXS2iwbcasBm-g"
+    language_hint: hi
+    platform: youtube_rss
+
+  # --- Phase A2: fact-checker / official-source reference feeds ---
+  # `role: reference` routes these through ReferenceFeedConnector into the
+  # `reference_articles` table instead of `raw_items`: evidence for the
+  # future verification agents, never content for story/signal detection
+  # (never enriched, never clustered, never sampled for labelling). See
+  # docs/INGESTION.md and docs/CONTRACTS.md.
+  - name: "Reference: Alt News"
+    url: "https://www.altnews.in/feed/"
+    language_hint: en
+    role: reference
+  - name: "Reference: BOOM Live"
+    url: "https://www.boomlive.in/feed"
+    language_hint: en
+    role: reference
+  - name: "Reference: Factly"
+    url: "https://factly.in/feed/"
+    language_hint: en
+    role: reference
+  - name: "Reference: PIB Gujarat (Hindi press releases)"
+    url: "https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3"
+    language_hint: hi
+    role: reference
+
+# Reddit closed self-service API keys in November 2025, stopped accepting new
+# API requests on 31 October 2026, and ended RSS feeds on 13 November 2026
+# (see docs/INGESTION.md and docs/DECISIONS.md PA2-008). This connector stays
+# exactly as Phase A built it, for existing/approved credentials — it
+# self-disables (one log line, no error) with none configured, which is the
+# case for every environment this project runs in today.
 reddit:
   - name: "r/gujarat"
     subreddit: "gujarat"
@@ -45,3 +122,40 @@ youtube:
 # TELEGRAM_API_ID/TELEGRAM_API_HASH/TELEGRAM_SESSION_STRING aren't set, so an
 # empty list here is a safe default either way.
 telegram: []
+
+# --- Phase A2: free sources ---
+
+# GDELT DOC 2.0 API (no key). One row per target language: `query` is the
+# Gujarat district/city names plus configurable topic terms;
+# `gdelt_language` becomes GDELT's `sourcelang:` operator (English/Hindi/
+# Gujarati), combined with `sourcecountry:IN` by GdeltConnector itself. Rate
+# limited to one request per source per cycle, shared across worker
+# processes (docs/DECISIONS.md PA2-001). GDELT's own API host was not
+# reachable from this validation sandbox (PA2-004) — fully fixture-tested
+# regardless; edit `query` to add more cities/topics.
+gdelt:
+  - name: "GDELT: Gujarat (English)"
+    query: "(Ahmedabad OR Surat OR Vadodara OR Rajkot OR Gandhinagar OR Bhavnagar OR Jamnagar OR Junagadh OR Anand OR Mehsana OR Bharuch OR Navsari OR Porbandar OR Gujarat) AND (rumour OR rumor OR panic OR clash OR riot OR protest OR curfew)"
+    gdelt_language: en
+  - name: "GDELT: Gujarat (Hindi)"
+    query: "गुजरात AND (अफवाह OR दंगा OR झड़प OR विरोध OR कर्फ्यू)"
+    gdelt_language: hi
+  - name: "GDELT: Gujarat (Gujarati)"
+    query: "ગુજરાત AND (અફવા OR હુલ્લડ OR અથડામણ OR વિરોધ OR કર્ફ્યુ)"
+    gdelt_language: gu
+
+# Bluesky (AT Protocol). Author feeds (`actor:`) need no login and always
+# run; `BOOM Live`'s handle is its own custom domain (`boomlive.in`), which
+# Bluesky only grants to an account that's proven DNS control of that
+# domain — a strong authenticity signal, verified live. `search_query`
+# entries only run once BLUESKY_HANDLE/BLUESKY_APP_PASSWORD are set (a free
+# account's app password — see docs/INGESTION.md); harmless, logged,
+# no-op otherwise.
+bluesky:
+  - name: "Bluesky: BOOM Live (author feed)"
+    actor: "boomlive.in"
+  - name: "Bluesky: Factly India (author feed)"
+    actor: "factlyindia.bsky.social"
+  - name: "Bluesky: Gujarat keyword search"
+    search_query: "Gujarat (rumour OR panic OR curfew OR clash)"
+# --- end Phase A2 ---

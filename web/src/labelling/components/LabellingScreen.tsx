@@ -202,6 +202,10 @@ export function LabellingScreen({ labeller, sample, onChangeSetup }: LabellingSc
             <option value="reddit">reddit</option>
             <option value="youtube">youtube</option>
             <option value="telegram">telegram</option>
+            {/* --- Phase A2 --- */}
+            <option value="gdelt">gdelt</option>
+            <option value="bluesky">bluesky</option>
+            {/* --- end Phase A2 --- */}
           </select>
         </label>
       </div>
