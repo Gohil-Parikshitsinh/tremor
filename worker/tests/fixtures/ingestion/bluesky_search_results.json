@@ -1,0 +1,19 @@
+{
+  "posts": [
+    {
+      "uri": "at://did:plc:fakesearchdid222/app.bsky.feed.post/3kfake101",
+      "cid": "bafyfakecid101",
+      "author": {
+        "did": "did:plc:fakesearchdid222",
+        "handle": "another-fake-handle.bsky.social",
+        "displayName": "Another Fake Person",
+        "avatar": "https://cdn.bsky.app/img/avatar/plain/did:plc:fakesearchdid222/fakeavatarblob2"
+      },
+      "record": {
+        "text": "Panic spreading on social media about a curfew in Surat, unverified",
+        "createdAt": "2026-01-20T11:00:00.000Z"
+      }
+    }
+  ],
+  "cursor": "fake-search-cursor-2"
+}

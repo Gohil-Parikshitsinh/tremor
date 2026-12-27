@@ -654,3 +654,23 @@ egress ranges), not a proxy policy block. `GdeltConnector`'s live endpoint is
 therefore recorded as "not verified live in this sandbox" in the final
 report; it is still fully fixture-tested, and its query-building/rate-limit/
 language-mapping logic needs no live GDELT response to exercise.
+
+## PA2-005 — Bluesky: no `url`, external_id from `cid`, never the DID
+
+Every existing connector builds `RawItem.url`/`external_id` from the
+**post's** own identifier, never the author's, even an opaque one —
+`YouTubeConnector` hashes `authorChannelId` for `author_handle_hash` but
+builds `url` from `videoId`/comment id alone. AT Protocol's addressing
+scheme makes this harder for Bluesky: a post's only canonical identifier,
+`uri`, is literally `at://<author DID>/app.bsky.feed.post/<rkey>` — it
+structurally embeds the author's DID, and there is no public `bsky.app` web
+link for a post that doesn't require either the DID or the handle in the
+path. Rather than embed the DID anywhere outside its own salted hash
+(`author_handle_hash`), `BlueskyConnector` uses the post's `cid` (a hash of
+the post's own content, not author-derived) as `external_id` and leaves
+`url` unset. This trades away a clickable link for Bluesky items in exchange
+for matching this project's existing "never embed any author identifier,
+opaque or not, outside its hash" pattern exactly;
+`test_bluesky_never_embeds_the_did_in_url_or_external_id` and
+`test_bluesky_never_leaks_handle_displayname_or_avatar` both assert this
+directly against built `RawItem`s.
