@@ -41,10 +41,11 @@ GAZETTEER_CSV = REPO_ROOT / "fixtures" / "gazetteer_gujarat.csv"
 ITEMS_JSONL = REPO_ROOT / "fixtures" / "synthetic_items.jsonl"
 REPORT_PATH = Path(__file__).resolve().parent / "report.md"
 
-# Same ranges seed.py uses (docs/DECISIONS.md P0-005).
-RUMOUR_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(1, 49)}
-TENSION_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(49, 66)}
-NORMAL_EXTERNAL_IDS_START = 66
+# Same ranges seed.py uses (docs/DECISIONS.md P0-005; corrected during Wave 1
+# integration — the true boundary is one earlier than originally documented).
+RUMOUR_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(1, 48)}
+TENSION_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(48, 65)}
+NORMAL_EXTERNAL_IDS_START = 65
 
 
 def load_fixture_rows() -> list[dict[str, object]]:

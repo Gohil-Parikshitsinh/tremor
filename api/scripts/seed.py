@@ -35,8 +35,13 @@ ITEMS_JSONL = REPO_ROOT / "fixtures" / "synthetic_items.jsonl"
 
 # external_id ranges the fixture generator assigned to each planted story
 # (see fixtures/README.md); everything else is routine chatter.
-RUMOUR_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(1, 49)}
-TENSION_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(49, 66)}
+# Corrected during Wave 1 integration: the generator's rumour loop actually
+# emitted 47 items (46 hourly + the denial), not 48, so the true boundary is
+# one earlier than originally documented — see docs/DECISIONS.md P0-005 and
+# docs/COORDINATION.md for how this was found (the real geocoder in Phase B
+# linked a Rajkot market-dispute item into the rumour story) and verified.
+RUMOUR_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(1, 48)}
+TENSION_EXTERNAL_IDS = {f"syn-{n:04d}" for n in range(48, 65)}
 
 ANAND = (72.9289, 22.5645)  # (lon, lat)
 RAJKOT = (70.8022, 22.3039)
