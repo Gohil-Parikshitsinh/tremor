@@ -488,8 +488,8 @@ responds and the `tremor-postgres-1`/`tremor-redis-1` volumes survived
 
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave2` |
 |---|---|---|---|---|---|
-| E — Story/Signal Detection | `phase-e-stories-signals` | `/home/user/tremor-phase-e` | **PASS** | 0 | not yet |
-| A2 — Free Sources | `phase-a2-free-sources` | `/home/user/tremor-phase-a2` | **PASS** | 0 | not yet |
+| E — Story/Signal Detection | `phase-e-stories-signals` | `/home/user/tremor-phase-e` | **PASS** | 0 | **yes** (`8f7796f`) |
+| A2 — Free Sources | `phase-a2-free-sources` | `/home/user/tremor-phase-a2` | **PASS** | 0 | **yes** (`4057e49`, final merge) |
 
 Merge order (fixed): E → A2.
 
