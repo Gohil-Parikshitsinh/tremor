@@ -31,3 +31,21 @@ def compute_content_hash(text: str) -> str:
 
 def hash_author_handle(handle: str, *, salt: str) -> str:
     return hashlib.sha256(f"{salt}:{handle}".encode()).hexdigest()
+
+
+# --- Phase A2 --- `raw_items.external_id`/`reference_articles` have no such
+# column, but `sources`-adjacent `raw_items.external_id` is `VARCHAR(300)`;
+# some real feeds (Google News RSS's opaque `<guid>` tokens observed live
+# during this phase's own verification run routinely exceed that) would
+# otherwise fail the insert outright. See docs/DECISIONS.md PA2-009.
+_MAX_EXTERNAL_ID_LENGTH = 300
+
+
+def safe_external_id(value: str) -> str:
+    """Returns `value` unchanged if it fits `raw_items.external_id`'s column
+    width, otherwise a deterministic, fixed-length hash of it (so the same
+    source item always maps to the same stored `external_id`, preserving
+    `(source_id, external_id)` de-duplication across repeated fetches)."""
+    if len(value) <= _MAX_EXTERNAL_ID_LENGTH:
+        return value
+    return f"sha256:{hashlib.sha256(value.encode('utf-8')).hexdigest()}"

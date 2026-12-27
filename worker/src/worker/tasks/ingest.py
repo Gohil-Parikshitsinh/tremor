@@ -88,6 +88,7 @@ def _build_connector(source_row: Any, settings: Any) -> Connector | ReferenceFee
                 feed_url=source_row.url,
                 etag=config.get("etag"),
                 last_modified=config.get("last_modified"),
+                user_agent=f"tremor-ingestion/0.1 (+{settings.ingestion_contact_url})",
             )
         return RssConnector(
             source_id=source_row.id,

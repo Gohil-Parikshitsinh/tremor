@@ -89,6 +89,24 @@ async def test_reference_feed_connector_missing_link_is_dropped() -> None:
     assert items == []
 
 
+async def test_reference_feed_connector_sends_a_descriptive_user_agent() -> None:
+    body = (FIXTURES / "reference_feed_normal.xml").read_bytes()
+    seen_headers: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.update(dict(request.headers))
+        return httpx.Response(200, content=body)
+
+    connector = ReferenceFeedConnector(
+        source_id=uuid4(),
+        feed_url="https://example-factcheck.test/feed.xml",
+        user_agent="tremor-ingestion/0.1 (+https://example.test/contact)",
+        transport=httpx.MockTransport(handler),
+    )
+    await connector.fetch(datetime(2020, 1, 1, tzinfo=UTC))
+    assert seen_headers.get("user-agent") == "tremor-ingestion/0.1 (+https://example.test/contact)"
+
+
 async def test_reference_feed_connector_keeps_unclassifiable_language_as_none() -> None:
     body = b"""<?xml version="1.0"?>
 <rss version="2.0"><channel><title>t</title>

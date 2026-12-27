@@ -77,6 +77,17 @@ ingest-fixtures:
 
 # --- end Phase A: ingestion ---
 
+# --- Phase A2: free sources ---
+
+## Run one live cycle over only the key-less sources (GDELT, Google News RSS,
+## YouTube channel RSS, Bluesky author feeds, reference feeds) -- no API keys
+## needed (Bluesky keyword search still needs BLUESKY_HANDLE/BLUESKY_APP_PASSWORD).
+ingest-once-free:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli ingest-once-free
+
+# --- end Phase A2 ---
+
 # --- Phase D: labelling tool ---
 # `eval/labelling/` isn't part of the uv workspace (see docs/CONTRACTS.md),
 # so it isn't in the `test`/`lint`/`typecheck` targets above; `lint` already

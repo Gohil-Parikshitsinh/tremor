@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 
 from contracts.models import Language, RawItem
 
-from worker.ingestion.hashing import compute_content_hash, hash_author_handle
+from worker.ingestion.hashing import compute_content_hash, hash_author_handle, safe_external_id
 from worker.ingestion.language import detect_language
 from worker.ingestion.text import normalise_text
 
@@ -55,7 +55,7 @@ def build_raw_item(
     return RawItem(
         id=uuid4(),
         source_id=source_id,
-        external_id=external_id,
+        external_id=safe_external_id(external_id),
         url=url,
         author_handle_hash=(
             hash_author_handle(author_handle, salt=salt) if author_handle else None

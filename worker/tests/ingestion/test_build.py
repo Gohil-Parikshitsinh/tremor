@@ -124,6 +124,39 @@ def test_build_raw_item_language_override_bypasses_detection() -> None:
     assert item.language == "gu"
 
 
+def test_build_raw_item_hashes_down_an_over_length_external_id() -> None:
+    now = datetime.now(UTC)
+    # Mirrors a real Google News RSS <guid>: a long opaque token well past
+    # raw_items.external_id's VARCHAR(300) (see docs/DECISIONS.md PA2-009).
+    long_id = "CBMi" + ("x" * 400)
+    item = build_raw_item(
+        source_id=uuid4(),
+        external_id=long_id,
+        url=None,
+        author_handle=None,
+        raw_text="A routine headline from a feed with very long guids",
+        published_at=now,
+        collected_at=now,
+        salt="s1",
+    )
+    assert item is not None
+    assert len(item.external_id) <= 300
+    assert item.external_id.startswith("sha256:")
+    # Deterministic: the same long id always maps to the same stored value.
+    item_again = build_raw_item(
+        source_id=item.source_id,
+        external_id=long_id,
+        url=None,
+        author_handle=None,
+        raw_text="A different headline, same guid",
+        published_at=now,
+        collected_at=now,
+        salt="s1",
+    )
+    assert item_again is not None
+    assert item_again.external_id == item.external_id
+
+
 def test_build_raw_item_without_override_keeps_existing_detection_behaviour() -> None:
     now = datetime.now(UTC)
     item = build_raw_item(

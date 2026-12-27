@@ -37,6 +37,17 @@ to get each API key, rate limits/quotas, privacy rules, and how to add a
 source.
 <!-- end Phase A: ingestion -->
 
+<!-- Phase A2: free sources -->
+`make ingest-once-free` runs one live cycle over only the sources that need
+no API key at all: GDELT news search, Google News RSS, YouTube channel RSS,
+Bluesky author feeds, and fact-checker/official-source reference feeds.
+Reddit's API is closed to new apps and YouTube's Data API needs billing the
+owner doesn't have set up (see `docs/INGESTION.md`'s status note), so this
+target is what actually collects real content today. Reference feeds are
+evidence for the future verification agents, not detection input — they go
+to `reference_articles`, never `raw_items`.
+<!-- end Phase A2: free sources -->
+
 ## Layout
 
 ```

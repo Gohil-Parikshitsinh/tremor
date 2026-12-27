@@ -645,15 +645,23 @@ owner approved adding `api.gdeltproject.org`, `public.api.bsky.app`,
 `www.boomlive.in`, `factly.in`, `pib.gov.in`/`www.pib.gov.in` to the
 `tremor-ingestion` environment (the same one PA-007/PB-006 already use).
 Every one of those hosts was reachable and returned a real, parseable
-response **except `api.gdeltproject.org`**: the TLS handshake to it
-consistently reset mid-exchange (confirmed across several retries, at
-different times, with timeouts up to 40s) even though the host itself is
-allow-listed — this reads as GDELT's own server declining/dropping the
-connection (a known behaviour of some public APIs toward cloud/datacenter
-egress ranges), not a proxy policy block. `GdeltConnector`'s live endpoint is
-therefore recorded as "not verified live in this sandbox" in the final
-report; it is still fully fixture-tested, and its query-building/rate-limit/
-language-mapping logic needs no live GDELT response to exercise.
+response. `api.gdeltproject.org` is a special case: most attempts had its
+TLS handshake reset mid-exchange, but one later attempt (made during the
+real `make ingest-once-free` run, via `GdeltConnector` itself, not a manual
+curl) completed a full round trip and got back a genuine `429 Too Many
+Requests` from GDELT's own server — proof the host is reachable from this
+sandbox, just intermittently, and that repeated manual verification
+requests against it during this same session had already used up its rate
+budget by the time the real connector ran. A later retry (after a 60s wait)
+reset again, consistent with "reachable but flaky from this egress range,"
+not a hard block; no further retries were made against GDELT after that,
+respecting its own rate limit rather than hammering it to get a clean
+result. `GdeltConnector`'s live endpoint is recorded as "partially verified
+live" (one real request/response round trip observed, including the correct
+JSON error shape) in the final report, not "not verified" — but a fully
+successful article-returning response was never captured live in this
+sandbox; it is fully fixture-tested regardless, and its query-building/
+rate-limit/language-mapping logic needs no live GDELT response to exercise.
 
 ## PA2-005 — Bluesky: no `url`, external_id from `cid`, never the DID
 
@@ -728,3 +736,63 @@ credentials" behaviour) so existing or future approved credentials still
 work with no code change. `config/sources.yaml` gets one comment above the
 `reddit:` block recording this status; nothing is deleted or disabled in
 code.
+
+## PA2-009 — `external_id` is hashed down when a real feed's id is too long
+
+`make ingest-once-free`'s own live run against the real Google News RSS
+feeds (not a fixture) surfaced a genuine bug: Google News RSS `<guid>`
+values are long opaque base64-ish tokens, routinely well past
+`raw_items.external_id`'s `VARCHAR(300)` column width, so the batch insert
+failed outright (`DataError: value too long for type character
+varying(300)`) instead of being dropped cleanly like any other malformed
+entry. `worker.ingestion.hashing.safe_external_id` (used from
+`build_raw_item`, the one shared path every connector goes through) passes
+a short id through unchanged and replaces a too-long one with a
+deterministic `sha256:<hex>` string instead — short enough for the column,
+and stable across repeated fetches of the same item, so `(source_id,
+external_id)`'s de-duplication guarantee still holds. Caught by actually
+running the live cycle rather than only fixture tests (none of which
+happened to carry an over-length id); a regression test with an
+over-length id now exists alongside `build_raw_item`'s other tests.
+
+## PA2-010 — `ReferenceFeedConnector` sends a descriptive `User-Agent`
+
+`make ingest-once-free`'s own live run surfaced a second real issue (after
+PA2-009): BOOM Live's feed (`www.boomlive.in/feed`) returned `403 Forbidden`
+for `httpx`'s default `User-Agent` (`python-httpx/...`), while an otherwise
+identical request with a descriptive `User-Agent` (contact URL included, per
+this phase's "respect each provider" rule) returned `200` — confirmed with
+side-by-side `curl -A` requests against the live endpoint, not guessed.
+`ReferenceFeedConnector` now always sends one (`user_agent` constructor
+param, wired from `IngestionSettings.ingestion_contact_url` in
+`_build_connector`); also added `follow_redirects=True` to it, matching
+`RssConnector`'s own PA2-007 fix, since PIB's feed URL redirects
+(`pib.gov.in` -> `www.pib.gov.in`) the same way Google News's Hindi locale
+does.
+
+## PA2-011 — PIB's RSS endpoint's WAF rejects several otherwise-fine User-Agent strings
+
+Diagnosed live, not guessed: PIB's `www.pib.gov.in` RSS endpoint returns
+`403` for a `User-Agent` containing `www.` **or** a URL with a `://`
+scheme separator (tried `(+https://...)`, `(contact: https://...)`, and
+`www.example.com` — all `403`; the bare domain `github.com/tremor-project/
+tremor` with no scheme, and a UA with no URL-shaped substring at all, both
+returned `200`), while `curl`'s own bare default `User-Agent` and a
+browser-like one are allowed. This reads as a generic (and fairly blunt)
+anti-SSRF/injection WAF rule on this one government site blocking anything
+that merely *looks like* a URL in a header, not a deliberate block of
+automated clients as such — BOOM Live/Alt News/Factly's own feeds all
+accept `ReferenceFeedConnector`'s normal descriptive, URL-bearing
+`User-Agent` fine (see PA2-010).
+
+**Decision:** left `ReferenceFeedConnector`'s `User-Agent` as-is (one
+consistent, honest, descriptive string across every reference source,
+contact URL included) rather than add a per-host User-Agent override to
+work around one site's idiosyncratic WAF rule — that's overfitting a
+general-purpose connector to one quirky target. The existing per-source
+error isolation (`sources.last_error`, never crashes the fan-out) already
+covers this correctly for the real Celery path; `ingestion/cli.py`'s
+`_ingest_once_free` command (new in this phase) got the same per-source
+try/except so a live run still reports every other source's real count
+when one source's provider rejects the request, instead of aborting the
+whole command.

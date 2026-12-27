@@ -60,11 +60,13 @@ class ReferenceFeedConnector:
         etag: str | None = None,
         last_modified: str | None = None,
         timeout: float = _FEED_TIMEOUT_SECONDS,
+        user_agent: str = "tremor-ingestion/0.1",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._source_id = source_id
         self._feed_url = feed_url
         self._timeout = timeout
+        self._user_agent = user_agent
         self._transport = transport
         # Read before fetch(); refreshed by fetch() for the caller to persist
         # back into `sources.config` (conditional GET state) — same contract
@@ -74,7 +76,11 @@ class ReferenceFeedConnector:
         self.not_modified = False
 
     async def fetch(self, since: datetime) -> list[ReferenceArticleRecord]:
-        headers: dict[str, str] = {}
+        # A descriptive User-Agent with a real contact URL (this phase's
+        # "respect each provider" rule): several fact-checker sites' WAFs
+        # 403 a generic library User-Agent outright — confirmed live during
+        # this phase's own verification (docs/DECISIONS.md PA2-010).
+        headers: dict[str, str] = {"User-Agent": self._user_agent}
         if self.etag:
             headers["If-None-Match"] = self.etag
         if self.last_modified:
@@ -82,7 +88,7 @@ class ReferenceFeedConnector:
 
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
+                timeout=self._timeout, transport=self._transport, follow_redirects=True
             ) as client:
                 response = await client.get(self._feed_url, headers=headers)
         except httpx.HTTPError as exc:
