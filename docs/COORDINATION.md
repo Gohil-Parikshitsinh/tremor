@@ -32,12 +32,62 @@ Phase 0 is not broken. Proceeding.
 
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration` |
 |---|---|---|---|---|---|
-| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | pending | 0 | no |
-| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | pending | 0 | no |
-| C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | pending | 0 | no |
-| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | pending | 0 | no |
+| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | running | 0 | no |
+| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | running | 0 | no |
+| C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | no (pending merge order) |
+| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | running | 0 | no |
 
 Merge order (fixed): A → B → D → C.
+
+## Phase C — Dashboard: verdict PASS
+
+Commit `b814b46` @ `phase-c-dashboard` (pushed).
+
+**Scope check:** `git diff main...phase-c-dashboard --stat` — 75 files, all within
+owned paths (`web/src/` minus `web/src/labelling/` — untouched, correctly
+reserved for Phase D — plus `web/e2e/`, `web/playwright.config.ts`,
+`api/src/api/routers/{alerts,stories,overview}.py` and their services/schemas/
+tests) or shared files appended in a marked Phase C section
+(`.env.example`, `api/src/api/main.py`, `web/package.json`,
+`docs/DECISIONS.md` PC-001..PC-004). Zero diff in `contracts/`,
+`api/migrations/`, `worker/`, `agents/`, `api/src/api/routers/items.py`,
+`labels.py`, `Makefile`, `README.md`. `web/vite.config.ts` only gained a
+`test.exclude` entry for `e2e/`; `build.rollupOptions.input` untouched, as
+required (Phase D owns adding `label.html` there).
+
+**Re-verified myself, from a clean `docker compose down -v && up -d postgres
+redis && make migrate && make seed`:**
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 86 files; tsc --strict) |
+| `make test` | 57 passed (was 46 on Phase 0; +11 from `test_alerts_queue.py`, `test_overview.py`, `test_stories_detail.py`) |
+| web test | 24 passed (6 files) |
+| web build | succeeds |
+| `grep -rn ": any" web/src web/e2e` | no matches |
+| Playwright e2e | **12 passed** (re-ran myself) |
+| 409 on double review | confirmed live: first `POST /v1/alerts/{id}/review` → 200, second → `409 {"detail":"alert ... already reviewed"}` |
+| `audit_log` row per review | confirmed live: `actor=verifier@test, action=alert.approve, entity_type=alert, details={"note":"checked evidence"}` |
+| Approve/Dismiss only on detail screen | confirmed by reading `AlertQueue.tsx`/`MapPage.tsx`/`HotspotList.tsx` — no review actions present, only filter `<option>`s |
+
+**Not independently re-verified** (accepted on the subagent's report, lower
+stakes): axe scan violation counts (Playwright run embeds the assertions;
+0 violations is enforced by the test itself, which I did re-run and it
+passed), exact screenshot contents (files exist in
+`docs/screenshots/dashboard/`, 10 files as reported).
+
+**Not verified in this sandbox** (matches the subagent's own report, and
+matches Phase 0's existing P0-008/P0-003-adjacent network limitations — not
+a defect): real OpenStreetMap tile rendering (`*.tile.openstreetmap.org` is
+not on this sandbox's network allowlist — confirmed myself: the Playwright
+run above logged 20 rejected connections to the real tile hosts, harmless
+since the map screen's own tests don't depend on tile images loading);
+Playwright's managed/multi-browser matrix (uses the sandbox's preinstalled
+Chrome instead, per PC-003 — confirmed the override is config-only and a
+real CI runner can drop it).
+
+No contract change requests from Phase C.
 
 ## Open issues
 
