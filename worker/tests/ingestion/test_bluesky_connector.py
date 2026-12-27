@@ -26,12 +26,8 @@ def _route_transport(routes: dict[str, httpx.Response]) -> httpx.MockTransport:
 
 
 async def test_bluesky_author_feed_no_credentials_still_runs(test_salt: str) -> None:
-    page1 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes()
-    )
-    page2 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page2.json").read_bytes()
-    )
+    page1 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes())
+    page2 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page2.json").read_bytes())
 
     calls = {"n": 0}
 
@@ -53,9 +49,7 @@ async def test_bluesky_author_feed_no_credentials_still_runs(test_salt: str) -> 
 
 
 async def test_bluesky_author_feed_pagination_cursor_is_followed(test_salt: str) -> None:
-    page1 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes()
-    )
+    page1 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes())
     page2_body = (FIXTURES / "bluesky_author_feed_page2.json").read_bytes()
 
     seen_cursors: list[str | None] = []
@@ -67,16 +61,17 @@ async def test_bluesky_author_feed_pagination_cursor_is_followed(test_salt: str)
         return httpx.Response(200, content=page2_body)
 
     connector = BlueskyConnector(
-        source_id=uuid4(), salt=test_salt, actor="boomlive.in", transport=httpx.MockTransport(handler)
+        source_id=uuid4(),
+        salt=test_salt,
+        actor="boomlive.in",
+        transport=httpx.MockTransport(handler),
     )
     await connector.fetch(datetime(2020, 1, 1, tzinfo=UTC))
     assert seen_cursors == [None, "fake-page-2-cursor"]
 
 
 async def test_bluesky_author_feed_respects_since_and_stops_early(test_salt: str) -> None:
-    page1 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes()
-    )
+    page1 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes())
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -84,7 +79,10 @@ async def test_bluesky_author_feed_respects_since_and_stops_early(test_salt: str
         return page1
 
     connector = BlueskyConnector(
-        source_id=uuid4(), salt=test_salt, actor="boomlive.in", transport=httpx.MockTransport(handler)
+        source_id=uuid4(),
+        salt=test_salt,
+        actor="boomlive.in",
+        transport=httpx.MockTransport(handler),
     )
     # Page 1 has posts at 10:00 and 09:00 UTC on 2026-01-20; ask for only after 09:30.
     items = await connector.fetch(datetime(2026, 1, 20, 9, 30, tzinfo=UTC))
@@ -157,12 +155,8 @@ async def test_bluesky_auth_failure_raises_cleanly(test_salt: str) -> None:
 
 
 async def test_bluesky_never_leaks_handle_displayname_or_avatar(test_salt: str) -> None:
-    page1 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes()
-    )
-    page2 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page2.json").read_bytes()
-    )
+    page1 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes())
+    page2 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page2.json").read_bytes())
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -170,7 +164,10 @@ async def test_bluesky_never_leaks_handle_displayname_or_avatar(test_salt: str) 
         return page1 if calls["n"] == 1 else page2
 
     connector = BlueskyConnector(
-        source_id=uuid4(), salt=test_salt, actor="boomlive.in", transport=httpx.MockTransport(handler)
+        source_id=uuid4(),
+        salt=test_salt,
+        actor="boomlive.in",
+        transport=httpx.MockTransport(handler),
     )
     items = await connector.fetch(datetime(2020, 1, 1, tzinfo=UTC))
     assert items  # sanity: fixtures actually produced items
@@ -185,15 +182,16 @@ async def test_bluesky_never_leaks_handle_displayname_or_avatar(test_salt: str) 
 
 
 async def test_bluesky_never_embeds_the_did_in_url_or_external_id(test_salt: str) -> None:
-    page1 = httpx.Response(
-        200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes()
-    )
+    page1 = httpx.Response(200, content=(FIXTURES / "bluesky_author_feed_page1.json").read_bytes())
 
     def handler(request: httpx.Request) -> httpx.Response:
         return page1
 
     connector = BlueskyConnector(
-        source_id=uuid4(), salt=test_salt, actor="boomlive.in", transport=httpx.MockTransport(handler)
+        source_id=uuid4(),
+        salt=test_salt,
+        actor="boomlive.in",
+        transport=httpx.MockTransport(handler),
     )
     items = await connector.fetch(datetime(2026, 1, 20, 9, 30, tzinfo=UTC))
     assert len(items) == 1

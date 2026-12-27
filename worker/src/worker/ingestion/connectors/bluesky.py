@@ -135,9 +135,7 @@ class BlueskyConnector:
             salt=self._salt,
         )
 
-    async def _fetch_author_feed(
-        self, client: httpx.AsyncClient, since: datetime
-    ) -> list[RawItem]:
+    async def _fetch_author_feed(self, client: httpx.AsyncClient, since: datetime) -> list[RawItem]:
         items: list[RawItem] = []
         dropped = 0
         cursor: str | None = None
@@ -224,7 +222,9 @@ class BlueskyConnector:
 
         if dropped:
             logger.info(
-                "bluesky search connector (query=%r) dropped %d entries", self._search_query, dropped
+                "bluesky search connector (query=%r) dropped %d entries",
+                self._search_query,
+                dropped,
             )
         return items
 
