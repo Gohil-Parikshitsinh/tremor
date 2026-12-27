@@ -447,3 +447,45 @@ verified above.
 ## Contract change requests
 
 (none yet)
+
+---
+
+# Wave 2 coordination
+
+Tracks two parallel phase subagents (E Story/Signal Detection, A2 Free
+Sources), run from `prompts/phase-e-stories-signals.md` and
+`prompts/phase-a2-free-sources.md`, each in its own branch and git worktree,
+created from `main` (Wave 1 merged, commit `088fd56`; prompt docs added on
+top at `113d671`/`a6c958b`). Integration branch for this wave:
+`integration-wave2` (named distinctly from Wave 1's `integration`, which was
+already merged into `main` via PR #2 and is now stale). This file is updated
+by the Wave 2 main agent as each phase progresses; it is not a phase-owned
+file.
+
+## Preflight
+
+Verified on `main` (commit `a6c958b`) before launching any subagent:
+
+| Check | Result |
+|---|---|
+| `make lint` | clean (ruff + oxlint) |
+| `make typecheck` | clean (mypy, 138 files; tsc --strict) |
+| `docker compose down -v && up -d postgres redis` → `make migrate && make seed` | clean; single Alembic head `693eab4009cc`; gazetteer 53, sources 7, raw_items 200, 2 stories (47 + 17 items) + signals + alerts |
+| `make test` | 200 passed, 4 skipped (Python) + 32 passed (web) |
+| `docker compose build` (api, worker, web) | **not directly runnable in this sandbox** — its Docker daemon can't validate its own TLS-intercepting egress proxy from inside a freshly built container (same P0-008 limitation as Phase 0 and Wave 1). Verified all three images build correctly via a temporary, uncommitted CA-trust shim (copied the proxy's CA bundle into the build context, pointed `NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`/`SSL_CERT_FILE` at it): all three images (`tremor-api-shimtest`, `tremor-worker-shimtest`, `tremor-web-shimtest`) built successfully, confirming the real Dockerfiles are correct. Shim files and test images deleted immediately after, never committed. |
+
+Also hit and fixed before this: this session's Docker daemon had stopped
+(worker-process restart) — restarted it (`dockerd &`), confirmed `docker ps`
+responds and the `tremor-postgres-1`/`tremor-redis-1` volumes survived
+(containers came back `Up ... (healthy)`, not recreated).
+
+`main` is not broken. Proceeding.
+
+## Status
+
+| Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave2` |
+|---|---|---|---|---|---|
+| E — Story/Signal Detection | `phase-e-stories-signals` | `/home/user/tremor-phase-e` | — | — | — |
+| A2 — Free Sources | `phase-a2-free-sources` | `/home/user/tremor-phase-a2` | — | — | — |
+
+Merge order (fixed): E → A2.
