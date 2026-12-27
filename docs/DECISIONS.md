@@ -714,3 +714,17 @@ RSS search through the existing `RssConnector` rather than a new one:
    stripping it (on the *last* `" - "` occurrence, so a headline with its
    own hyphenated clause isn't mis-split) only runs for a source that opts
    in, so every other feed's titles are byte-for-byte unchanged.
+
+## PA2-008 — Reddit/YouTube/X status recorded, connectors left exactly as built
+
+Per the owner's December 2026 verification: Reddit closed self-service API
+key creation in November 2025, stopped accepting new API requests on 31
+October 2026, and ended RSS feeds on 13 November 2026; YouTube Data API
+needs Google Cloud billing the owner cannot currently set up; X's API is
+paid. None of this changes `RedditConnector`/`YouTubeConnector`/
+`TelegramConnector` themselves — they stay exactly as Phase A built them
+(same code, same `config/sources.yaml` entries, same "disabled without
+credentials" behaviour) so existing or future approved credentials still
+work with no code change. `config/sources.yaml` gets one comment above the
+`reddit:` block recording this status; nothing is deleted or disabled in
+code.
