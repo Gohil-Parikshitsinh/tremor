@@ -520,3 +520,55 @@ vs. the cached `-1243`). `web/playwright.config.ts` points
 Phase C's `playwright.config.ts`. A real CI runner or a developer's own
 machine with normal network access can drop this override and use
 Playwright's own managed browser (`npx playwright install chromium`).
+
+## PC-001 — additive API-only schemas instead of reusing `contracts` models verbatim
+
+`GET /v1/alerts/queue` returns `AlertListItem` (every `Alert` field plus
+`story_title`/`story_district`/`story_area`/`story_item_count`) and `GET
+/v1/stories/{id}/items` returns `StoryItemOut` (every `RawItem` field except
+`author_handle_hash`, plus `source_type`/`source_name`) instead of the bare
+`contracts.models.Alert` / `RawItem`. Both live in `api/src/api/schemas/`,
+not `contracts/`, per the brief's "API-only schemas" instruction, and both
+are populated by one joined query each (`api/src/api/services/alerts.py`'s
+`list_alert_queue`, `api/src/api/services/stories.py`'s `list_story_items`) —
+no N+1, no schema/migration change. `StoryItemOut` never includes
+`author_handle_hash`: the dashboard's items timeline must never show an
+author identity, and leaving the field out of the schema makes that
+structural rather than a UI-only promise.
+
+## PC-002 — `POST /v1/alerts/{id}/review` conflict + audit trail
+
+Reviewing an alert that is not `pending` now returns 409 instead of silently
+overwriting `reviewed_by`/`reviewed_at`/`status` — a second analyst's review
+of an already-decided alert is a bug in the caller, not a valid state
+transition. Every successful review additionally writes one `audit_log` row
+(`actor` = `reviewed_by`, `action` = `alert.approve`/`alert.dismiss`,
+`entity_id` = the alert id, `details.note` when a note was given). Both
+changes are additive: the request/response shape is unchanged except for the
+new optional `note` field, and existing callers that only send
+`action`/`reviewed_by` keep working exactly as before.
+
+## PC-003 — Playwright's own browser download is unreachable from this sandbox
+
+`pnpm exec playwright install` fails here (`cdn.playwright.dev` is not on
+this sandbox's network allowlist — see `/root/.ccr/README.md`), the same
+class of restriction `docs/DECISIONS.md` P0-008 already documents for Docker
+image builds. `web/playwright.config.ts` instead launches the sandbox's
+preinstalled `google-chrome` (`executablePath`, overridable via
+`PW_CHROME_PATH`) — a real, current Chromium build, not a stub. A CI runner
+or developer machine with normal internet access can drop that override and
+use Playwright's managed browser instead; nothing else in the config is
+sandbox-specific.
+
+## PC-004 — a local data-URI tile image for the Playwright/axe/screenshot build
+
+Real `tile.openstreetmap.org` requests are also blocked by this sandbox's
+network policy, so every Playwright and screenshot run in this environment
+builds the web app with `VITE_MAP_TILE_URL` set to a tiny inline
+`data:image/png` tile instead of the real OpenStreetMap URL (per this
+project's guardrail: "use a local blank tile style for tests, keep the real
+tile URL configurable"). `web/src/components/HotspotMap.tsx`'s default (used
+by `make up`/`pnpm dev` and any environment with normal internet access) is
+unchanged: real OpenStreetMap tiles with the required attribution. Real-tile
+rendering itself is therefore recorded as "not verified" in this
+environment, not assumed to work from the placeholder-tile screenshots.

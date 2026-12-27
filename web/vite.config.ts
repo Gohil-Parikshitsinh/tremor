@@ -10,6 +10,9 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/setupTests.ts'],
+    // Playwright owns `e2e/` (its own test runner, config and fixtures);
+    // Vitest must never try to collect those specs.
+    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
   },
   // --- Phase D: labelling tool ---
   // `label.html` is its own page entry (web/src/labelling/), separate from

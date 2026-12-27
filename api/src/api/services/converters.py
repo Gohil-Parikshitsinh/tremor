@@ -13,7 +13,10 @@ from geoalchemy2.shape import to_shape
 from api.models import alert as alert_orm
 from api.models import label as label_orm
 from api.models import raw_item as raw_item_orm
+from api.models import source as source_orm
 from api.models import story as story_orm
+from api.schemas.alerts import AlertListItem
+from api.schemas.stories import StoryItemOut
 
 
 def raw_item_to_model(row: raw_item_orm.RawItem) -> RawItem:
@@ -62,6 +65,53 @@ def alert_to_model(row: alert_orm.Alert) -> Alert:
         created_at=row.created_at,
         reviewed_by=row.reviewed_by,
         reviewed_at=row.reviewed_at,
+    )
+
+
+def story_item_to_model(
+    item_row: raw_item_orm.RawItem, source_row: source_orm.Source
+) -> StoryItemOut:
+    """Phase C: a story's member `RawItem`, with its source's type/name attached.
+
+    Never includes an author identity — `author_handle_hash` is deliberately
+    left out of `StoryItemOut`.
+    """
+    return StoryItemOut(
+        id=item_row.id,
+        source_id=item_row.source_id,
+        source_type=source_row.type,  # type: ignore[arg-type]
+        source_name=source_row.name,
+        external_id=item_row.external_id,
+        url=item_row.url,
+        text=item_row.text,
+        language=item_row.language,  # type: ignore[arg-type]
+        published_at=item_row.published_at,
+        collected_at=item_row.collected_at,
+    )
+
+
+def alert_to_list_item(alert_row: alert_orm.Alert, story_row: story_orm.Story) -> AlertListItem:
+    """Phase C: an `Alert` plus the story context the queue table needs."""
+    story_area: tuple[float, float] | None = None
+    if story_row.area is not None:
+        point = to_shape(story_row.area)
+        story_area = (point.x, point.y)
+    return AlertListItem(
+        id=alert_row.id,
+        story_id=alert_row.story_id,
+        risk_score=alert_row.risk_score,
+        severity=alert_row.severity,  # type: ignore[arg-type]
+        category=alert_row.category,  # type: ignore[arg-type]
+        status=alert_row.status,  # type: ignore[arg-type]
+        reasoning=[AgentStep.model_validate(step) for step in alert_row.reasoning],
+        evidence=[Evidence.model_validate(item) for item in alert_row.evidence],
+        created_at=alert_row.created_at,
+        reviewed_by=alert_row.reviewed_by,
+        reviewed_at=alert_row.reviewed_at,
+        story_title=story_row.title,
+        story_district=story_row.district,
+        story_area=story_area,
+        story_item_count=story_row.item_count,
     )
 
 

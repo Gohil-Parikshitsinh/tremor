@@ -12,7 +12,7 @@ dist
 dist-ssr
 *.local
 
-# Phase D: Playwright output
+# Phase C/D: Playwright output
 test-results
 playwright-report
 blob-report

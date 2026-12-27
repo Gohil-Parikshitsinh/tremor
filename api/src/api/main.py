@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.core.config import get_settings
-from api.routers import alerts, health, items, labels, stories, ws
+from api.routers import alerts, health, items, labels, overview, stories, ws  # overview: Phase C
 from api.routers import map as map_router
 
 
@@ -26,6 +26,7 @@ def create_app() -> FastAPI:
     app.include_router(labels.router)
     app.include_router(map_router.router)
     app.include_router(ws.router)
+    app.include_router(overview.router)  # Phase C addition
 
     return app
 
