@@ -337,6 +337,60 @@ from a fresh `docker compose down -v && up -d postgres redis && make migrate
 `make label-typecheck`/`make label-test`. All green at every step — see the
 "Numbers" in the final summary for the fully-merged counts.
 
+## Integration checks (post-merge, on fully-merged `integration`)
+
+### Pipeline (ingest → enrich, real Celery hand-off)
+
+From a clean `docker compose down -v && up -d postgres redis && make migrate
+&& make seed`, started a real Celery worker (`EMBEDDER=fake`,
+`TOXICITY_CLASSIFIER=fake` — fast deterministic run; Phase B's real-model
+path was already separately verified in its own PASS review), then ran
+`make sources-sync` (12 sources upserted) and `make ingest-fixtures`
+(`{'fetched': 200, 'inserted': 144}`, matching Phase A's own reported number
+exactly) with the worker live-consuming `worker.tasks.enrich_item` as each
+row was inserted. Confirmed the full real hand-off: 344 `raw_items` (200
+seeded + 144 ingested) all received a matching `enrichments` row once the
+200 seeded rows were also backfilled via `worker.tasks.enrich_backfill`
+(seeded rows are inserted directly by `seed.py` and are not auto-dispatched
+to Celery the way freshly-ingested rows are — this is expected, not a bug;
+the real system only needs to enrich ingested items, and `enrich_backfill`
+exists precisely to cover rows inserted outside the ingestion path).
+
+**Bug found and fixed here:** querying which Gujarat places the planted
+rumour story's items geocoded to (the Wave-1-required check) returned
+Anand, Bharuch, Kheda, Vadodara, **and Rajkot** — Rajkot is the tension
+story's city and should not appear. Traced to an off-by-one in Phase 0's own
+`api/scripts/seed.py` / `eval/enrichment/run_eval.py`: the fixture generator
+actually emitted 47 rumour-story items (46 hourly posts + 1 denial), not 48,
+so `syn-0048` (first-person tension post about Rajkot vendors) was
+misclassified as the rumour story's last item. Confirmed via `git log` that
+this bug is solely Phase 0's (committed before Wave 1, never touched by any
+of the four phase branches) — not something to route back to a subagent.
+Fixed directly (commit `2943b69`): corrected `RUMOUR_EXTERNAL_IDS`/
+`TENSION_EXTERNAL_IDS` ranges in both files to `syn-0001..syn-0047`
+(rumour) / `syn-0048..syn-0064` (tension), updated `fixtures/README.md` and
+`docs/DECISIONS.md` (P0-005) to match, with the discovery mechanism
+documented in both places.
+
+**Re-verified after the fix**, from another clean `down -v && up -d
+postgres redis && make migrate && make seed`:
+- `make seed` now reports 47 rumour-story items + 17 tension-story items
+  (was 48 + 16).
+- Re-ran the full ingest → real Celery enrich → backfill cycle (344
+  enrichments total).
+- Re-queried geocoded places: rumour story → exactly `Anand, Bharuch,
+  Kheda, Vadodara` (no Rajkot). Tension story → exactly `Rajkot`.
+- `make lint`, `make typecheck`, `make test`, `make label-typecheck`,
+  `make label-test` all re-run clean: 200 passed/4 skipped (Python), 32
+  passed (web), 16 passed (labelling eval) — identical counts to the
+  pre-fix run, confirming this was a pure fixture-data correction with no
+  code-path change beyond the two constant definitions.
+
+### Remaining sub-checks
+
+Dashboard Playwright, labelling sample/export/keyboard-flow, and the
+live-sources API-key check are tracked separately below as they complete.
+
 ## Contract change requests
 
 (none yet)
