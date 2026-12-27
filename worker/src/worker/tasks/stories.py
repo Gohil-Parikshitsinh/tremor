@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from contracts.models import EnrichedItem, Entity, Place, Signal, Story
+from contracts.models import EnrichedItem, Entity, Place, RawItem, Signal, Story
 from detection._math import cosine_similarity
 from detection.config import Settings, get_settings
 from detection.escalation import compute_escalation_score, should_send_verify
@@ -49,7 +49,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from worker.app import app
-from worker.tasks.enrich import _load_raw_item
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +56,39 @@ logger = logging.getLogger(__name__)
 # system serializes on it. Cheap (assignment is a handful of small queries)
 # and simplest-correct; see docs/DETECTION.md "Concurrency".
 _ASSIGNMENT_LOCK_KEY = "tremor:story-assignment"
+
+
+async def _load_raw_item(session: AsyncSession, item_id: UUID) -> RawItem | None:
+    """Deliberately duplicated from `worker.tasks.enrich._load_raw_item`
+    (same query) rather than imported: importing across these two task
+    modules created a real circular-import hazard (`worker.tasks.stories`
+    importing from `worker.tasks.enrich`, which imports `worker.app`, which
+    imports `worker.tasks.stories`) that only broke when `worker.tasks.enrich`
+    happened to be the first of the two imported — found while running a
+    manual backfill check; see this phase's final report, "Not verified"."""
+    result = await session.execute(
+        text(
+            "SELECT id, source_id, external_id, url, author_handle_hash, text, "
+            "language, published_at, collected_at, content_hash "
+            "FROM raw_items WHERE id = :id"
+        ),
+        {"id": item_id},
+    )
+    row = result.mappings().first()
+    if row is None:
+        return None
+    return RawItem(
+        id=row["id"],
+        source_id=row["source_id"],
+        external_id=row["external_id"],
+        url=row["url"],
+        author_handle_hash=row["author_handle_hash"],
+        text=row["text"],
+        language=row["language"],
+        published_at=row["published_at"],
+        collected_at=row["collected_at"],
+        content_hash=row["content_hash"],
+    )
 
 
 def _parse_vector(text_value: str) -> list[float]:
