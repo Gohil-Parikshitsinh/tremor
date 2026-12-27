@@ -386,10 +386,63 @@ postgres redis && make migrate && make seed`:
   pre-fix run, confirming this was a pure fixture-data correction with no
   code-path change beyond the two constant definitions.
 
-### Remaining sub-checks
+### Dashboard (Phase C) against the merged API
 
-Dashboard Playwright, labelling sample/export/keyboard-flow, and the
-live-sources API-key check are tracked separately below as they complete.
+Built the dashboard (`pnpm run build`) and ran the full merged Playwright
+suite (both projects, against a live `uvicorn api.main:app` on :8000 backed
+by the corrected seed data): **13/13 passed** — 5 smoke tests, 5 a11y
+(axe-core) tests, 1 review-flow test, plus Phase D's 1 labelling e2e test
+(previously failing — see CORS fix below) and 1 more dashboard smoke test.
+Confirmed the review-flow test's approve action produced a real
+`alert.approve` row in `audit_log` with actor `analyst@example.test`. Map
+tile requests to OpenStreetMap failed in this sandbox (no network egress to
+`*.tile.openstreetmap.org`) but this did not fail any test — Phase C's map
+tests don't depend on tiles actually rendering.
+
+**Bug found and fixed here:** the labelling suite (`e2e/labelling.pw.ts`)
+failed with `Failed to fetch` from its dev server on port 5174 — the API's
+default `cors_allow_origins` (`api/src/api/core/config.py`, a Phase-0-owned
+shared settings module, not exclusively owned by C or D) only listed
+`http://localhost:5173` (the dashboard's port). This only surfaces when both
+phases' e2e suites run against the same merged API — neither phase's own
+worktree would have seen it. Fixed directly (commit `4d28122`): added
+`http://localhost:5174` to the default list. Re-ran the full Playwright
+suite afterward: **13/13 passed**. Re-ran `make lint`/`make typecheck`/`make
+test`: identical counts to before the fix (200 passed/4 skipped Python, 32
+web) — no regression.
+
+### Labelling (Phase D) against the merged API
+
+With the API live, ran the real flow end to end:
+- `make label-sample NAME=integration-check SIZE=40` →
+  `40 rows: 16 flagged, 24 random; flagged source: enrichments` — confirms
+  the flagged stratum uses `enrichments.inflammatory_score` (the real
+  model's score), not a keyword fallback.
+- `GET /v1/labels/next?sample=integration-check` → returned an item with no
+  author/handle field in the response body.
+- `POST /v1/labels` with that item → created successfully, response has no
+  author field.
+- `GET /v1/labels/progress?sample=integration-check` → correctly reported
+  `labelled: 1, remaining: 39`.
+- `make label-export SAMPLE=integration-check` → wrote a `.jsonl` export;
+  grepped it for `author|handle|username` — none found.
+- Undo permission check: `DELETE /v1/labels/{id}?labeller=someone-else` →
+  **403**; `DELETE /v1/labels/{id}?labeller=integration-check-labeller`
+  (the real labeller) → **204**.
+- Cleaned up the generated sample/export scratch files afterward (both are
+  git-ignored, confirmed via `git status --short` showing `??` before
+  deletion — never tracked).
+
+### Live sources
+
+Checked `.env` (git-ignored, confirmed via `git check-ignore`) and the
+session environment for `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET`/
+`YOUTUBE_API_KEY`/`TELEGRAM_API_ID`/`TELEGRAM_API_HASH`/
+`TELEGRAM_SESSION_STRING` — none are set. `make ingest-once` (the live-source
+path) cannot be exercised in this environment; this is listed under "Needs
+your action" in the final summary, not treated as a failure — the fixture
+replay path (`make ingest-fixtures`), which stands in for it, is fully
+verified above.
 
 ## Contract change requests
 
