@@ -68,6 +68,13 @@ against the seeded database and `fixtures/`, writing
 `enrich_backfill` Celery tasks — see `docs/ENRICHMENT.md` for the models used,
 how to switch them, CPU cost and known gaps.
 
+<!-- --- Phase E: story/signal detection --- -->
+Phase E adds `make eval-stories` (runs `eval/stories/run_eval.py`, writing
+`eval/stories/report.md`) and real `worker.tasks.assign_story`/
+`detect_signals`/`detect_signals_all`/`stories_backfill`/`merge_stories`
+Celery tasks — see `docs/DETECTION.md` for how clustering and signal
+detection work, every threshold and why.
+
 ## Docs
 
 - `docs/ARCHITECTURE.md` — system diagram, data flow, phase plan
@@ -77,6 +84,8 @@ how to switch them, CPU cost and known gaps.
   labelling data by hand
 - `docs/ENRICHMENT.md` — Phase B: models used and why, CPU cost, languages
   covered, known gaps, how to switch models
+- `docs/DETECTION.md` — Phase E: how story clustering and signal detection
+  work, every threshold and why, concurrency/idempotency, known limits
 
 ## Data
 
