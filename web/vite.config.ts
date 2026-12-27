@@ -11,4 +11,17 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/setupTests.ts'],
   },
+  // --- Phase D: labelling tool ---
+  // `label.html` is its own page entry (web/src/labelling/), separate from
+  // the dashboard's index.html, so defining rollupOptions.input here is only
+  // adding a second entry point, not changing how index.html builds.
+  build: {
+    rollupOptions: {
+      input: {
+        main: 'index.html',
+        label: 'label.html',
+      },
+    },
+  },
+  // --- end Phase D ---
 })

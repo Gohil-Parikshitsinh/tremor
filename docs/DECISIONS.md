@@ -461,3 +461,62 @@ vector)`, `ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography`) instead of
 geoalchemy2/pgvector's SQLAlchemy type integration — `api`'s own ORM layer
 already proves those column types round-trip correctly (P0-010), so this is
 pure duplication-avoidance, not a new risk.
+
+## PD-001 — a new `LabelItem` response type for `GET /v1/labels/next`, not a `RawItem` change
+
+The labelling screen needs to display an item's source type, but
+`contracts.models.RawItem` intentionally only carries `source_id` (per this
+file's own "known gaps" note under Phase D: "add query params rather than
+changing what `RawItem` means"). Adding `source_type` to `RawItem` itself
+would be a real contract change affecting every phase that consumes it.
+
+**Decision:** a new, Phase-D-only Pydantic model, `api.schemas.labels.LabelItem`
+(`RawItem`'s fields plus `source_type`, minus `author_handle_hash`), used only
+as the return type of `GET /v1/labels/next`. `GET /v1/items` (which other
+phases might call) still returns plain `RawItem`s, unchanged. This is additive
+in the same sense as Phase C's planned `GET /v1/stories/{id}/items`: a new
+endpoint/response shape for a phase-specific need, not a change to a model or
+endpoint another phase depends on. `author_handle_hash` is dropped from the
+wire entirely (not just hidden in the UI) as defense in depth for "never show
+an author".
+
+## PD-002 — stratified sampling: random + flagged, not plain random
+
+Rumour/tension items are rare, so a plain random 400-item sample would likely
+contain too few positives to measure alert precision meaningfully. `sample.py`
+draws a random stratum (uniform, stratified by `(source_type, language)` with
+a minimum per cell) plus a flagged stratum (ranked by
+`enrichments.inflammatory_score` once Phase B exists, otherwise a small
+keyword-based proxy — see PD-003). Default split 60% random / 40% flagged,
+both configurable; see `eval/labelling/README.md` for why Phase H must
+re-weight the two strata rather than pool them unweighted, and why the
+labelling screen is never shown the score or which stratum an item came from
+(showing either would anchor the human label toward the model's own opinion).
+
+## PD-003 — keyword fallback for the flagged stratum before Phase B merges
+
+With no `enrichments` rows yet, `sample.py`'s flagged stratum needs some proxy
+for "likely positive". Reused the ethics rule from `docs/LABELLING_GUIDE.md`
+("label the claim and the risk, never the identity") as a hard constraint on
+the keyword list itself: every keyword is panic/urgency/call-to-action
+phrasing drawn directly from the guide's own worked examples (`contaminated`,
+`avoid`, `mob`, `boycott`, `curfew`, `police deployed`, …) and
+`contracts/src/contracts/fakes/enricher.py`'s `_INFLAMMATORY_WORDS`/
+`_TOXIC_WORDS` — never a religion/caste/community/party term. This is a weak,
+English-leaning heuristic, not a classifier; `sample.py` records which source
+(`enrichments` vs. keyword fallback) a sample used in its header comment, so a
+sample built before Phase B merges is clearly distinguishable from one built
+after.
+
+## PD-004 — Playwright's managed Chromium download is blocked; use the system browser
+
+This sandbox's egress policy blocks `cdn.playwright.dev` (confirmed via a real
+failed `pnpm exec playwright test` run, not assumed), and the pre-cached
+Chromium build under `PLAYWRIGHT_BROWSERS_PATH` doesn't match
+`@playwright/test@1.66.1`'s expected revision (`chromium_headless_shell-1260`
+vs. the cached `-1243`). `web/playwright.config.ts` points
+`use.launchOptions.executablePath` at `/usr/bin/google-chrome` (overridable via
+`PW_CHROME_PATH`) instead, matching the same workaround already used in
+Phase C's `playwright.config.ts`. A real CI runner or a developer's own
+machine with normal network access can drop this override and use
+Playwright's own managed browser (`npx playwright install chromium`).
