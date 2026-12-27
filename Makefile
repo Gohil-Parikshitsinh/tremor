@@ -33,7 +33,7 @@ seed-demo:
 ## Run every test suite (Python, against the real postgres/redis; web).
 test:
 	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
-		uv run pytest contracts/tests api/tests worker/tests agents/tests enrichment/tests
+		uv run pytest contracts/tests api/tests worker/tests agents/tests enrichment/tests detection/tests
 	cd web && pnpm test
 
 ## Lint every package.
@@ -45,7 +45,7 @@ lint:
 typecheck:
 	uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
 		api/migrations/env.py worker/src worker/tests agents/src agents/tests \
-		enrichment/src enrichment/tests eval/enrichment
+		enrichment/src enrichment/tests eval/enrichment detection/src detection/tests
 	cd web && pnpm run typecheck
 
 # --- Phase B: enrichment ---

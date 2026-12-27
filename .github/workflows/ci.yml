@@ -53,7 +53,8 @@ jobs:
       - name: Mypy
         run: |
           uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
-            api/migrations/env.py worker/src worker/tests agents/src agents/tests
+            api/migrations/env.py worker/src worker/tests agents/src agents/tests \
+            detection/src detection/tests
 
       - name: Alembic migrate
         env:
@@ -69,7 +70,7 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor
           REDIS_URL: redis://localhost:6379/0
-        run: uv run pytest contracts/tests api/tests worker/tests agents/tests
+        run: uv run pytest contracts/tests api/tests worker/tests agents/tests detection/tests
 
   web:
     runs-on: ubuntu-latest
