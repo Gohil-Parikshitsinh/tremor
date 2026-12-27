@@ -196,3 +196,142 @@ Phase B can keep or change. Changing it later means updating this constant,
 the two HNSW-indexed columns' Alembic migration, and nothing else in
 `contracts` or the fakes, since every fake derives its vector length from this
 constant rather than hardcoding it.
+
+## PA-001 — a fresh engine per `asyncio.run()` call in `ingestion/store.py`
+
+A Celery task invocation runs its own `asyncio.run(...)` (a brand-new event
+loop every time it fires, not shared across tasks). Caching a module-level
+`AsyncEngine`/connection pool (as `api.db.session` and `worker.config`'s
+pattern do, which is correct *there* since the whole pytest session or a
+long-lived async app shares one loop — see P0-009) breaks the moment a second
+task runs: asyncpg raises `RuntimeError: ... attached to a different loop`
+when the pool's first connection, opened against the first call's loop, is
+reused from a second, different loop. Reproduced directly: calling
+`_ingest_fixtures_async` twice in a row from a plain script crashed on the
+second call with exactly that error.
+
+**Decision:** `ingestion/store.session_scope()` creates a fresh
+`AsyncEngine`, uses it for one `AsyncSession`, and disposes it on exit — every
+time. One extra connection setup per task/CLI invocation is a non-issue at
+`INGEST_INTERVAL_MINUTES` cadence, and this is the one pattern that's correct
+under *both* execution models (a real worker process's one-task-one-loop
+reality, and pytest's session-scoped loop for the test suite).
+
+## PA-002 — hand-tuning the hinglish word list and its ratio threshold
+
+Started from a modest list of common romanised Hindi/Gujarati function/content
+words and a naive ratio threshold, measured against
+`fixtures/synthetic_items.jsonl`'s 200 labelled posts (ground truth: each
+line's own `language` field). First pass: 184/200 (92%) — all 16 misses were
+genuine `en` posts misclassified as `hinglish`, traced to two words in the
+list, `"the"` (meant to stand for a romanised "थे"/"the") and `"main"` (meant
+for "मैं"/I), both of which collide with ordinary English words ("the main bus
+stand", "the transport department"). Removed both (and a few other
+borderline entries), re-measured: 200/200 (100%). Settled on a 10% word-ratio
+threshold, comfortably above the ~0% ratio every genuine `en` fixture post
+produces and comfortably below what any genuine code-switched sentence hits.
+
+## PA-003 — `lingua` for the English/"other language" boundary
+
+The brief suggested `lingua-language-detector` as a no-model-download
+option. Confirmed empirically: `pip install lingua-language-detector` pulls
+down its bundled per-language n-gram models as ordinary package data (one
+`uv pip install` with no further runtime download), and `detect_language`
+never makes a network call. The package is a heavy ~160MB install; no lighter
+pure-Python alternative that also handles the specific "is this confidently
+*not* English" question for Latin-script text was found without the known
+problems the brief called out for other options (`fasttext`/`cld3` needing a
+separately-downloaded or compiled model). Accepted the size for correctness.
+
+## PA-004 — `detect_language`'s English/other-language decision uses a
+confidence *margin*, not lingua's raw top-1 pick
+
+First implementation used `detector.detect_language_of(text)` directly:
+whichever language lingua's internal n-gram scoring ranks first. This looked
+fine on the ~200-post fixture file (whole sentences, enough signal) but broke
+immediately on short, real-world-shaped text: a 3-word Reddit-post-title-style
+string like `"Page one post"` was confidently assigned to `GERMAN` over
+`ENGLISH` by a margin of 0.206 vs. 0.197 — effectively a coin flip that a
+naive top-1 pick turns into a silently dropped, perfectly good English post.
+Caught by `test_reddit_connector_pagination` failing non-deterministically
+–shaped (same two words, "Page two post", landed on `ENGLISH` instead).
+
+**Decision:** switched to `compute_language_confidence_values` and only treat
+a non-English top pick as "confidently some other, unsupported language" (and
+therefore drop it) when that pick's own confidence is `>= 0.5` *and* it beats
+English's confidence by `>= 0.3`. Anything less decisive defaults to `"en"`.
+Verified this doesn't weaken the "other language" drop: a genuinely French
+sentence still scores `FRENCH` at `0.9997` vs. `ENGLISH` at `0.0001` — nowhere
+near the ambiguous case the margin exists to catch.
+
+## PA-005 — random `uuid4` `RawItem.id`s; de-duplication is the database's job
+
+First draft derived `RawItem.id` deterministically from `(source_id,
+external_id)` (mirroring `contracts.fakes.FakeConnector`'s pattern), meaning
+to make "re-running a fetch cycle is a no-op" obviously true by construction.
+Dropped it: if the *same* external_id's text ever changes between two fetches
+(an edited post, a corrected headline), the same deterministic id would now
+collide with a *different* `content_hash`, and a `ON CONFLICT (content_hash)`
+arbiter wouldn't catch a conflict on the row's actual primary key — Postgres
+raises instead of silently skipping, which violates "never crash on a
+duplicate." A bare `INSERT ... ON CONFLICT DO NOTHING` (no named arbiter)
+suppresses a conflict on *any* unique constraint the table has — the primary
+key, `content_hash`, or `(source_id, external_id)` — whichever one actually
+fires. `RawItem.id` is therefore just a fresh `uuid4()` every time;
+`raw_items`' own two UNIQUE constraints are the single source of truth for
+"is this a duplicate," exactly as `docs/CONTRACTS.md` already says
+`content_hash` should be.
+
+## PA-006 — the one migration doesn't touch `api`'s ORM `Source` model
+
+The brief's "you are the only Wave 1 phase allowed to add a migration"
+constraint, combined with "never change anything in ... the API routers"
+(and, by the same spirit, the ORM models those routers and Alembic's
+autogenerate both depend on), meant hand-writing
+`693eab4009cc_sources_ingestion_state.py` directly (four `op.add_column`
+calls) rather than running `alembic revision --autogenerate` against an
+updated `api.models.Source`. `worker/src/worker/ingestion/store.py` declares
+its own plain SQLAlchemy Core `Table` for `sources`/`raw_items` (matching the
+live schema exactly, four new columns included) instead of importing from
+`api.models`, so this phase never imports from `api/` at all. Flagged under
+"For the main agent" in the final report: the API doesn't yet expose
+`sources.config`/`last_fetched_at`/`last_error`/`fetch_count` through
+`api.models.Source` or any router; add them there if the dashboard should
+ever surface per-source fetch health.
+
+## PA-007 — RSS feed verification required a sandbox network-allowlist change
+
+This validation session's network is allow-listed per-host by default (no
+arbitrary outbound HTTPS). Verifying candidate Gujarat/Hindi/English news RSS
+URLs needed reaching their actual hosts, so a new personal cloud environment
+(`tremor-ingestion`) was created with an explicit host allowlist for exactly
+the candidate hosts tried (see the final report for the full list of which
+resolved to a valid feed vs. which were dropped, and which hosts the
+environment-creation tool itself refused to add, before any connection was
+attempted). This is a property of the validation sandbox, not of
+`config/sources.yaml` or the connectors: a developer's machine or a CI runner
+with normal internet access needs no such allowlist.
+
+## PA-008 — Reddit auth: `client_credentials`, not a user's `password` grant
+
+Reddit's OAuth supports a few grant types for a "script" app; `password` grant
+(username + password + 2FA considerations) authenticates *as* a specific
+Reddit account, which is more than this connector needs and a meaningfully
+larger secret surface (a real account's password) for a read-only listings
+fetch. `client_credentials` (app-only, no user context) is enough for
+`/r/<sub>/new` and `/r/<sub>/comments`'s public listings and only ever needs
+`REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET`, matching the brief's "script app,
+read-only" instruction without ever touching a personal account's
+credentials.
+
+## PA-009 — the YouTube daily quota tracker lives in process memory only
+
+`ingestion/quota.DailyQuota` counts units spent today and refuses further
+spend once `YOUTUBE_DAILY_QUOTA_LIMIT` would be exceeded, shared by every
+YouTube source in one worker process (Google's quota is per-API-key/project,
+not per-source). This is a best-effort guard against one runaway ingest cycle,
+not a source of truth: it resets to zero if the Celery worker process
+restarts, and isn't shared across multiple worker processes/replicas. A
+correct implementation would persist the running total (e.g. a `sources`-like
+row, or Redis) keyed by UTC date; deferred as out of scope for this phase's
+time budget, flagged here rather than silently shipped as if it were exact.

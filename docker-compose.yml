@@ -56,6 +56,19 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@postgres:5432/${POSTGRES_DB:-tremor}
       REDIS_URL: redis://redis:6379/0
+      # --- Phase A: ingestion ---
+      AUTHOR_HASH_SALT: ${AUTHOR_HASH_SALT:-change-me-before-real-use}
+      ENRICH_ON_INGEST: ${ENRICH_ON_INGEST:-true}
+      INGEST_INTERVAL_MINUTES: ${INGEST_INTERVAL_MINUTES:-10}
+      REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
+      REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET:-}
+      REDDIT_USER_AGENT: ${REDDIT_USER_AGENT:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      YOUTUBE_DAILY_QUOTA_LIMIT: ${YOUTUBE_DAILY_QUOTA_LIMIT:-9000}
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+      TELEGRAM_SESSION_STRING: ${TELEGRAM_SESSION_STRING:-}
+      # --- end Phase A: ingestion ---
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,6 +80,27 @@ services:
       timeout: 10s
       start_period: 15s
       retries: 5
+
+  # --- Phase A: ingestion ---
+  # Schedules worker.tasks.ingest_all every INGEST_INTERVAL_MINUTES (see
+  # worker/src/worker/app.py's beat_schedule). Separate from `worker` so the
+  # beat scheduler (must run as exactly one instance) can't be duplicated by
+  # scaling the worker service's replica count.
+  beat:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@postgres:5432/${POSTGRES_DB:-tremor}
+      REDIS_URL: redis://redis:6379/0
+      AUTHOR_HASH_SALT: ${AUTHOR_HASH_SALT:-change-me-before-real-use}
+    command: ["uv", "run", "celery", "-A", "worker.app", "beat", "--loglevel=info"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  # --- end Phase A: ingestion ---
 
   web:
     build:

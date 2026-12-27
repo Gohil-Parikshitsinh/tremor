@@ -27,6 +27,16 @@ Other targets: `make test`, `make lint`, `make typecheck`, `make gen-api`
 (regenerates `web/src/api/schema.d.ts` from the live API), `make logs`,
 `make down`.
 
+<!-- Phase A: ingestion -->
+Ingestion-specific targets: `make sources-sync` (upsert `config/sources.yaml`
+into `sources`), `make ingest-once` (one live cycle over every active
+source — real connectors, real APIs), `make ingest-fixtures` (replay
+`fixtures/synthetic_items.jsonl` through the real pipeline, no API keys
+needed). See `docs/INGESTION.md` for each connector, required env vars, how
+to get each API key, rate limits/quotas, privacy rules, and how to add a
+source.
+<!-- end Phase A: ingestion -->
+
 ## Layout
 
 ```

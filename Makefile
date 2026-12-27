@@ -1,8 +1,12 @@
-.PHONY: up down migrate seed test lint typecheck gen-api logs
+.PHONY: up down migrate seed test lint typecheck gen-api logs sources-sync ingest-once ingest-fixtures
 
 OWNER_DATABASE_URL ?= postgresql+asyncpg://tremor_owner:tremor_owner_dev_pw@localhost:5432/tremor
 DATABASE_URL ?= postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor
 REDIS_URL ?= redis://localhost:6379/0
+# --- Phase A: ingestion ---
+# A real value is required outside tests; see .env.example / docs/INGESTION.md.
+AUTHOR_HASH_SALT ?= change-me-before-real-use
+# --- end Phase A: ingestion ---
 
 ## Start the full stack (postgres, redis, api, worker, web) in the background.
 up:
@@ -22,7 +26,7 @@ seed:
 
 ## Run every test suite (Python, against the real postgres/redis; web).
 test:
-	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" \
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
 		uv run pytest contracts/tests api/tests worker/tests agents/tests
 	cd web && pnpm test
 
@@ -45,3 +49,22 @@ gen-api:
 ## Tail logs from the running stack.
 logs:
 	docker compose logs -f
+
+# --- Phase A: ingestion ---
+
+## Upsert config/sources.yaml into the `sources` table.
+sources-sync:
+	DATABASE_URL="$(DATABASE_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli sources-sync
+
+## Run one live ingestion cycle over every active source (real connectors, real APIs).
+ingest-once:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli ingest-once
+
+## Replay fixtures/synthetic_items.jsonl through the real pipeline (no API keys needed).
+ingest-fixtures:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli ingest-fixtures
+
+# --- end Phase A: ingestion ---

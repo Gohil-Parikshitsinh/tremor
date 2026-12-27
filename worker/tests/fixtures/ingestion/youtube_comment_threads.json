@@ -1,0 +1,34 @@
+{
+  "kind": "youtube#commentThreadListResponse",
+  "items": [
+    {
+      "kind": "youtube#commentThread",
+      "id": "inventedthread1",
+      "snippet": {
+        "topLevelComment": {
+          "snippet": {
+            "textOriginal": "Is this confirmed by the municipal office?",
+            "authorDisplayName": "Invented Display Name",
+            "authorChannelUrl": "https://www.youtube.com/channel/UC_invented_commenter",
+            "authorChannelId": {"value": "UC_invented_commenter"},
+            "publishedAt": "2026-01-06T08:30:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "youtube#commentThread",
+      "id": "inventedthread2",
+      "snippet": {
+        "topLevelComment": {
+          "snippet": {
+            "textOriginal": "",
+            "authorDisplayName": "Empty Comment Author",
+            "authorChannelId": {"value": "UC_invented_commenter_2"},
+            "publishedAt": "2026-01-06T08:35:00Z"
+          }
+        }
+      }
+    }
+  ]
+}
