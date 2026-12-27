@@ -101,7 +101,11 @@ Two workers must never create two stories for the same event:
    as the very first statement of its transaction — every assignment across
    the whole system serializes on one fixed key, for the entire
    read-candidates → assign → write cycle. Released automatically when the
-   transaction commits/rolls back.
+   transaction commits/rolls back. `worker.tasks.merge_stories` takes the
+   same lock for its whole merge pass, so a story can never be deleted
+   (merged away) while an `assign_story` call is mid-flight joining it — see
+   `docs/DECISIONS.md` PE-004 (a race found by independent review, not by
+   this phase's own testing).
 
 `worker/tests/test_stories_tasks.py::test_concurrent_assignment_of_near_duplicate_items_creates_one_story`
 runs two `assign_story` calls concurrently (via `asyncio.gather`/
@@ -185,7 +189,10 @@ asserts identical signals (type, score and every detail).
   created stories for the same event before the advisory lock was in
   place). Repoints `story_items`, `signals` (dropping the losing story's row
   on a `(type, window_start)` collision with the survivor's) and `alerts` to
-  the older (surviving) story, and writes one `audit_log` row.
+  the older (surviving) story, and writes one `audit_log` row. Takes the same
+  advisory lock as `assign_story`, for the whole merge pass, so a story can
+  never be merged away while an in-flight assignment is joining it — see
+  `docs/DECISIONS.md` PE-004 (found by independent review).
 
 ## Known limitations
 

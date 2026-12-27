@@ -647,4 +647,24 @@ uses `item_count` as the weight instead, which is exact when every member is
 geocoded and only skews when a story accumulates many ungeocoded members
 before a geocoded one arrives. Documented as a known limitation in
 `docs/DETECTION.md`, not fixed by adding a non-contract column: this phase's
-one allowed migration is spent on signal idempotency instead (see PE-004).
+one allowed migration is spent on signal idempotency instead.
+
+## PE-004 — `merge_stories` takes the same advisory lock `assign_story` does
+
+Found by an independent reviewer session (not the author), not by this
+phase's own testing: `worker.tasks.merge_stories` originally read/merged
+active stories without taking `assign_story`'s
+`pg_advisory_xact_lock('tremor:story-assignment')`. An in-flight
+`assign_story` picks its "join" candidate, then writes, inside its own
+locked transaction — but if a concurrent, unlocked `merge_stories` run
+deleted that exact candidate story (merging it away) in between, the
+`assign_story` transaction's later `INSERT INTO story_items` would hit a
+foreign-key violation (`story_items.story_id` cascades from `stories.id`),
+raise unhandled, and fail the whole task — leaving that one item unassigned
+until the next `stories_backfill` sweep. Low-probability (the
+`assign_story` critical section is short and `merge_stories` only runs every
+30 minutes) but real and reproducible. Fixed by having `_merge_stories_async`
+take the identical advisory lock as its first statement, for the whole merge
+pass (not just one pair) — the two task types now fully serialize against
+each other, not just against each other's own kind, with no added migration
+or schema change needed.

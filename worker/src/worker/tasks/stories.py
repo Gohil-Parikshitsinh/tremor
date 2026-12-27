@@ -577,6 +577,18 @@ async def _merge_stories_async() -> dict[str, Any]:
     merged_pairs: list[tuple[str, str]] = []
     try:
         async with sessionmaker() as session:
+            # Same advisory lock `assign_story` takes, and for the same
+            # reason: without it, a story could be deleted out from under
+            # an in-flight assign_story that already picked it as the
+            # candidate to join, causing a foreign-key violation on
+            # story_items (see docs/DECISIONS.md PE-004). Held for this
+            # whole merge pass, not just one pair, so no assignment can
+            # start mid-merge either.
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:key)::bigint)"),
+                {"key": _ASSIGNMENT_LOCK_KEY},
+            )
+
             active_since = datetime.now(UTC) - timedelta(hours=settings.story_active_hours)
             result = await session.execute(
                 text(
