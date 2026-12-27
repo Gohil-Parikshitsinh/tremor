@@ -10,10 +10,12 @@ dependencies = [
     "asyncpg>=0.30",
     "pydantic-settings>=2.6",
     "tremor-contracts",
+    "tremor-enrichment",  # --- Phase B: enrichment ---
 ]
 
 [tool.uv.sources]
 tremor-contracts = { workspace = true }
+tremor-enrichment = { workspace = true }  # --- Phase B: enrichment ---
 
 [build-system]
 requires = ["hatchling"]

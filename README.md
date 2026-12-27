@@ -30,15 +30,23 @@ Other targets: `make test`, `make lint`, `make typecheck`, `make gen-api`
 ## Layout
 
 ```
-api/        FastAPI app — routers, SQLAlchemy models, Alembic migrations
-worker/     Celery app skeleton
-agents/     LangGraph verification skeleton
-contracts/  Shared Pydantic models, Protocol interfaces, deterministic fakes
-web/        React + Vite dashboard skeleton
-eval/       Phase H's (not-yet-built) evaluation suite
-fixtures/   Synthetic dataset + Gujarat gazetteer
-docs/       Architecture, contracts reference, decisions log, labelling guide
+api/         FastAPI app — routers, SQLAlchemy models, Alembic migrations
+worker/      Celery app; registers the Phase B enrichment tasks
+agents/      LangGraph verification skeleton
+contracts/   Shared Pydantic models, Protocol interfaces, deterministic fakes
+enrichment/  Phase B: real Enricher, Geocoder, Embedder and scoring (own package — heavy ML deps stay out of api/worker's own dependency set)
+web/         React + Vite dashboard skeleton
+eval/        Phase H's (not-yet-built) evaluation suite, plus eval/enrichment/ (Phase B's own eval script + report)
+fixtures/    Synthetic dataset + Gujarat gazetteer
+docs/        Architecture, contracts reference, decisions log, labelling guide, docs/ENRICHMENT.md (Phase B)
 ```
+
+<!-- --- Phase B: enrichment --- -->
+Phase B adds `make eval-enrichment` (runs `eval/enrichment/run_eval.py`
+against the seeded database and `fixtures/`, writing
+`eval/enrichment/report.md`) and real `worker.tasks.enrich_item`/
+`enrich_backfill` Celery tasks — see `docs/ENRICHMENT.md` for the models used,
+how to switch them, CPU cost and known gaps.
 
 ## Docs
 
@@ -47,6 +55,8 @@ docs/       Architecture, contracts reference, decisions log, labelling guide
 - `docs/DECISIONS.md` — non-obvious choices and why
 - `docs/LABELLING_GUIDE.md` — how to label an item, for Phase D and anyone
   labelling data by hand
+- `docs/ENRICHMENT.md` — Phase B: models used and why, CPU cost, languages
+  covered, known gaps, how to switch models
 
 ## Data
 
