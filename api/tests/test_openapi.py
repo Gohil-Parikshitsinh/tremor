@@ -14,6 +14,9 @@ EXPECTED_PATHS = {
     "/v1/items",
     "/v1/labels",
     "/v1/labels/next",
+    "/v1/labels/progress",
+    "/v1/labels/{label_id}",
+    "/v1/labels/export",
 }
 
 

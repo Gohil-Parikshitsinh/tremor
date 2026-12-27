@@ -52,3 +52,22 @@ docs/       Architecture, contracts reference, decisions log, labelling guide
 
 Every fixture is synthetic. No real posts, names, phone numbers or usernames
 are collected or committed — see `fixtures/README.md`.
+
+<!-- Phase D: labelling tool -->
+## Labelling
+
+The labelling tool is its own page: `http://localhost:5173/label.html`
+(separate from the dashboard at `/`). It's keyboard-driven — `1`/`2`/`3` for
+rumour/tension/normal, `l`/`m`/`h` for severity, `n` notes, `s` skip, `u`
+undo, `?` help — and follows `docs/LABELLING_GUIDE.md`.
+
+```bash
+make label-sample NAME=v1 SIZE=400   # build a stratified 400-item sample
+make label-agreement SAMPLE=v1       # Cohen's kappa between two labellers
+make label-export SAMPLE=v1          # export labels (git-ignored; never commit)
+```
+
+See `eval/labelling/README.md` for the sampling method, how to re-weight the
+two strata when computing precision/recall, and how to run a second-labeller
+pass.
+<!-- end Phase D -->

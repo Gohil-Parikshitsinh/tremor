@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     app_name: str = "tremor-api"
     cors_allow_origins: list[str] = ["http://localhost:5173"]
+    # Phase D: directory `eval/labelling/sample.py` writes `<name>.txt` sample
+    # files into; `GET /v1/labels/next|progress|export` read from it by `sample`
+    # name. Relative paths resolve against the process's cwd (repo root for
+    # `make`/pytest; mounted read-only at /app/eval/labelling/samples in
+    # docker-compose for the `api` service).
+    label_samples_dir: str = "eval/labelling/samples"
 
 
 @lru_cache
