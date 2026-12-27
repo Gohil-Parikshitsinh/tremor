@@ -35,6 +35,12 @@ def ping() -> str:
     return "pong"
 
 
+# --- Phase B: enrichment --- registers worker.tasks.enrich_item/enrich_backfill
+# on this Celery app. Imported for its side effect (the @app.task decorators
+# in worker.tasks.enrich); real logic lives there, not here.
+from worker.tasks import enrich as _enrich_tasks  # noqa: E402, F401
+
+
 @app.task(name="worker.tasks.run_fake_ingestion_cycle")
 def run_fake_ingestion_cycle(since_hours: int = 48) -> list[dict[str, Any]]:
     """Fetch + enrich with the fakes; stands in for Phase A/B's real pipeline."""

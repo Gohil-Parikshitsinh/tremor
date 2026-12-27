@@ -335,3 +335,129 @@ restarts, and isn't shared across multiple worker processes/replicas. A
 correct implementation would persist the running total (e.g. a `sources`-like
 row, or Redis) keyed by UTC date; deferred as out of scope for this phase's
 time budget, flagged here rather than silently shipped as if it were exact.
+
+## PB-001 — `enrichment` as its own uv workspace package, not part of `api`/`worker`
+
+**Options:** (a) put the real `Enricher`/`Geocoder`/`Embedder` directly in
+`worker/src/worker/`; (b) a new `enrichment/` package that `worker` depends on.
+
+**Decision:** (b). `torch`/`transformers`/`sentence-transformers` are heavy
+(the installed venv grows from ~tens of MB to ~6GB) and irrelevant to `api`,
+which never needs them; keeping them in their own package means `api`'s image
+and dependency set stay untouched, and `enrichment`'s tests/lint/typecheck
+can run independently of `worker`'s Celery wiring. `worker` depends on
+`enrichment` (`worker/pyproject.toml`); `enrichment` depends only on
+`tremor-contracts`, never on `api` or `worker` — see PB-008.
+
+## PB-002 — toxicity classifier: `textdetox/xlmr-large-toxicity-classifier`
+
+**Options considered:** `unitary/multilingual-toxic-xlm-roberta` (Jigsaw
+multilingual-translated training set — covers en/fr/es/it/pt/tr/ru, no Hindi
+or Gujarati); `facebook/roberta-hate-speech-dynabench-r4-target` (English
+only); `textdetox/xlmr-large-toxicity-classifier` (XLM-RoBERTa-large,
+fine-tuned on `textdetox/multilingual_toxicity_dataset`, binary
+toxic/neutral).
+
+**Decision:** `textdetox/xlmr-large-toxicity-classifier`. Checked its model
+card's language tags before choosing it (per the brief's instruction): it
+explicitly lists `en, ru, uk, de, es, am, ar, zh, hi` — Hindi is covered.
+**Gujarati is not listed** — this is a real, documented gap (see
+docs/ENRICHMENT.md "Known gaps"); the text is still scored (XLM-RoBERTa's own
+pretraining includes Gujarati and code-mixed text) but without a dedicated
+fine-tuning signal for it. No candidate model covering all of en/hi/gu/
+hinglish with a binary toxic/neutral head was found; picking the one with the
+best explicit coverage (Hindi) and documenting the gap was preferred over
+silently shipping a model with no Indian-language coverage at all
+(`unitary/...`) or an English-only one.
+
+## PB-003 — embedder: `BAAI/bge-m3` via `sentence-transformers`
+
+**Decision:** `BAAI/bge-m3`, CPU, via `sentence-transformers` (its model card
+carries the `sentence-transformers` tag, so no custom pooling code is
+needed). Its dense embedding output is exactly 1024 dimensions — matching
+`contracts.models.EMBEDDING_DIM` (P0-011) with no projection layer — and it's
+trained for retrieval across 100+ languages, Hindi/Gujarati/code-mixed text
+included. Measured CPU cost and the fallback plan if it were too slow are in
+docs/ENRICHMENT.md; in practice ~34 ms/item batched on this 4-vCPU container,
+well within budget, so no smaller alternative was needed.
+
+## PB-004 — Geocoder: in-memory gazetteer + per-token `pg_trgm` fuzzy lookup
+
+**Decision:** cache the (53-row) `gazetteer` table in memory per
+`GazetteerGeocoder` instance; do exact name/alias/translation matching in
+Python (substring match for Devanagari/Gujarati — see docs/ENRICHMENT.md on
+why — word-boundary regex for Latin script), then query `pg_trgm`'s
+`similarity()` via SQL only for the remaining capitalized-Latin or
+non-ASCII tokens that didn't exactly match anything. This keeps the common
+case (exact/alias match) at zero DB round-trips per geocode() call, while
+still using real `pg_trgm` (not a Python-side fuzzy-match library) for the
+misspelling case the brief asks for. Ambiguous names (same name, multiple
+gazetteer rows) are disambiguated by checking whether any candidate's
+district is *also* mentioned in the text; if that doesn't resolve it to
+exactly one, a deterministic (lowest-id) pick is returned at confidence 0.5
+rather than guessing silently at full confidence.
+
+## PB-005 — Celery enrichment tasks create a fresh DB engine per invocation
+
+**Decision:** `worker.tasks.enrich_item`/`enrich_backfill` each call
+`enrichment.db.create_scoped_sessionmaker()` to build a brand-new
+`AsyncEngine` at the start of the task and `await engine.dispose()` it before
+returning, instead of reusing a cached module-level engine (the pattern
+`api`/`worker`'s own `get_engine()` use, intended for a long-lived app
+process with one event loop). Each Celery task body runs via
+`asyncio.run(...)` — a fresh event loop every single invocation — and an
+asyncpg connection pool is bound to whichever loop first used it; reusing a
+cached engine across separate `asyncio.run()` calls reproduces exactly the
+cross-loop failure docs/DECISIONS.md P0-009 describes for a shared pytest
+session, but across task invocations in a live worker process instead of
+across tests. Verified this is a real failure mode, not theoretical: a
+minimal repro (two sequential `asyncio.run()` calls reusing
+`enrichment.db.get_sessionmaker()`'s cached engine) reproducibly raises
+`RuntimeError: ... got Future ... attached to a different loop` on the
+second call. The embedder and toxicity
+classifier (plain synchronous ML objects, no asyncio-loop-bound state) are
+still cached at module scope and reused across every invocation — only the
+DB engine needed this treatment.
+
+## PB-006 — network access: added Hugging Face Hub hosts to this environment
+
+Downloading `BAAI/bge-m3` and `textdetox/xlmr-large-toxicity-classifier`
+needed `huggingface.co`, its LFS CDN (`cdn-lfs.huggingface.co`,
+`cdn-lfs-us-1.huggingface.co`, `us.aws.cdn.hf.co`), and its Xet storage
+backend (`cas-server.xethub.hf.co`) — all blocked by this environment's
+default network policy. Requested and the user approved adding these exact
+hosts (not a wildcard) to the environment's allowlist, since downloading the
+real multilingual embedding/toxicity models is a concrete requirement of this
+phase's brief, not a speculative widening. A production worker image should
+have the same hosts allowed (or the models pre-baked into the image/a volume)
+for `EMBEDDER=bge-m3`/`TOXICITY_CLASSIFIER=real` to work.
+
+## PB-007 — inflammatory-score lexicon and weights
+
+**Decision:** `inflammatory_score = 0.40·toxicity + 0.45·lexicon_score +
+0.15·punctuation_intensity` (`enrichment/src/enrichment/scoring.py::ScoreWeights`),
+weights summing to 1.0 (tested). The lexicon (`_CALL_TO_ACTION_PHRASES` +
+`_PANIC_PHRASES`) is hand-written, English/Hindi/Gujarati/Hinglish phrases
+describing calls to physical action, instructions to spread/share urgently,
+or urgent/unconfirmed-claim framing — never a religion, caste, community or
+political party name (the brief's ethics rule, also enforced in
+`docs/LABELLING_GUIDE.md`). `enrichment/tests/test_scoring.py` has two
+paired-sentence tests (`test_identity_mention_does_not_raise_score` and
+`..._with_panic_phrase`) proving a community mention alone, with or without
+an actual panic phrase present, never changes the score.
+
+## PB-008 — `enrichment`/`worker` use plain SQL, never `api`'s ORM models
+
+**Decision:** `worker/src/worker/tasks/enrich.py` and
+`enrichment/src/enrichment/geocoder.py` read/write `raw_items`,
+`enrichments` and `gazetteer` via `sqlalchemy.text(...)` (plain SQL), not by
+importing `api.models.*`. The brief explicitly forbids changing `api/` and
+scopes `api`'s ORM models to `api`'s own ownership; importing them from
+`worker`/`enrichment` would create a dependency in the wrong direction (two
+independently-developed Wave 1 phases, `api` and `worker`, becoming coupled)
+even though nothing in `api/` itself would need to change. The cost is
+hand-written SQL for the vector/geography casts (`CAST(:embedding AS
+vector)`, `ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography`) instead of
+geoalchemy2/pgvector's SQLAlchemy type integration — `api`'s own ORM layer
+already proves those column types round-trip correctly (P0-010), so this is
+pure duplication-avoidance, not a new risk.
