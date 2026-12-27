@@ -45,7 +45,7 @@ lint:
 typecheck:
 	uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
 		api/migrations/env.py worker/src worker/tests agents/src agents/tests \
-		enrichment/src enrichment/tests eval/enrichment detection/src detection/tests
+		enrichment/src enrichment/tests eval/enrichment detection/src detection/tests eval/stories
 	cd web && pnpm run typecheck
 
 # --- Phase B: enrichment ---
@@ -53,6 +53,14 @@ typecheck:
 ## and fixtures/synthetic_items.jsonl (requires a seeded database).
 eval-enrichment:
 	DATABASE_URL="$(DATABASE_URL)" uv run python eval/enrichment/run_eval.py
+
+# --- Phase E: story/signal detection ---
+## Evaluate the real story/signal detection pipeline against the fixtures
+## (requires a seeded database — `make seed`). Use EMBEDDER=bge-m3 for real
+## clustering numbers (see eval/stories/run_eval.py); defaults to EMBEDDER=fake.
+eval-stories:
+	DATABASE_URL="$(DATABASE_URL)" uv run python eval/stories/run_eval.py
+# --- end Phase E: story/signal detection ---
 
 ## Export api/openapi.json and regenerate web/src/api/schema.d.ts from it.
 gen-api:

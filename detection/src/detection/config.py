@@ -28,9 +28,13 @@ class Settings(BaseSettings):
     # index before the detector picks among them.
     story_candidates: int = 10
     # Cosine-similarity floor to join the best candidate; below it, a new
-    # story starts. Calibrated on the first 24h of fixtures — see
-    # eval/stories/report.md and docs/DECISIONS.md PE-001.
-    story_join_threshold: float = 0.72
+    # story starts. Calibrated on the first 24h of fixtures (real bge-m3
+    # embeddings): the planted rumour story's own items average ~0.58
+    # cosine similarity to each other (paraphrases across EN/HI/GU/Hinglish
+    # score lower than same-language near-duplicates), while unrelated
+    # first-24h items average ~0.37 (max ~0.65) similarity to a rumour item —
+    # see eval/stories/report.md and docs/DECISIONS.md PE-001.
+    story_join_threshold: float = 0.60
     # Added to the cosine similarity (not compared against it directly) when
     # the item and the candidate story share a district, so a same-place
     # near-duplicate joins slightly more readily than an identical-score

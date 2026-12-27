@@ -591,17 +591,29 @@ environment, not assumed to work from the placeholder-tile screenshots.
 
 ## PE-001 — calibrate story/signal thresholds on the first 24h of fixtures only
 
-`detection.config.Settings`' defaults (`story_join_threshold=0.72`,
+`detection.config.Settings`' defaults (`story_join_threshold=0.60`,
 `story_merge_threshold=0.92`, `signal_spike_ratio=2.0`,
 `provocative_score_floor=0.5`, etc.) were chosen by running
 `EmbeddingStoryDetector`/`WindowSignalDetector` against only the **first 24
-hours** of `fixtures/synthetic_items.jsonl` (with the real `bge-m3` embedder
-where available in this environment — see `eval/stories/report.md` for
-whether it was), never the full 48h or the held-out second 24h. The full and
-second-24h numbers in that report are evaluation results, not inputs to
-threshold choice — tuning on the same data reported as the held-out result
-would overfit 200 synthetic posts and say nothing about real-world
-performance, which the brief explicitly warns against.
+hours** of `fixtures/synthetic_items.jsonl` with the real `bge-m3` embedder
+(confirmed downloadable in this environment), never the full 48h or the
+held-out second 24h. Concretely: among the planted rumour story's own
+first-24h items, pairwise cosine similarity averaged ~0.58 (min ~0.29, since
+the rumour is paraphrased across English/Hindi/Gujarati/Hinglish, which
+score lower to each other than same-language near-duplicates do), while
+first-24h items unrelated to it averaged ~0.37 similarity to a rumour item
+(max ~0.65) — the originally-planned `0.72` default (picked before this
+measurement) would have left most of the rumour story's own items below the
+join floor. `0.60` was chosen as a threshold inside that gap, trading some
+precision (a few unrelated items can still cross 0.60 and over-merge) for
+materially better recall on the stories the system most needs to catch. The
+full and second-24h B-cubed numbers in `eval/stories/report.md` are
+evaluation results, not inputs to this choice — tuning on the data reported
+as the held-out result would overfit 200 synthetic posts and say nothing
+about real-world performance, which the brief explicitly warns against. The
+precision/recall tradeoff this threshold implies, and that a single global
+cosine floor cannot perfectly separate the two classes in this fixture, are
+recorded as known limitations in `docs/DETECTION.md`.
 
 ## PE-002 — real detectors extend their Protocol methods with optional kwargs for event time/text
 
