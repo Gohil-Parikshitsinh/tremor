@@ -643,6 +643,19 @@ final summary for the owner's awareness rather than silently dropping it,
 precisely because I cannot fully rule out that something concerning
 happened in the interaction itself even though the deliverable checks out.
 
+**Additional corroboration, received after the above was written:** an
+independent reviewer session (not the author, not spawned by me — Phase E's
+own prompt allowed it one independent review before reporting back)
+separately sent its own review of `phase-e-stories-signals` vs `main`
+unprompted, describing the exact same `merge_stories`/`assign_story`
+advisory-lock race that Phase E's report says it found and fixed as PE-004
+— found independently, at the point before the fix (describing it as an
+open recommendation, not yet fixed), and confirmed every other claim
+(event-time correctness, concurrency, idempotency, the ethics test,
+Dockerfile/CI completeness, the calibration-honesty story) with its own
+fresh command runs. This is strong third-party evidence that Phase E's
+account of its own process was accurate, not fabricated after the fact.
+
 No contract change requests from Phase E (it kept the exact `StoryDetector`/
 `SignalDetector` Protocol signatures and added keyword-only, defaulted
 parameters that raise `ValueError` if omitted in real use, rather than
