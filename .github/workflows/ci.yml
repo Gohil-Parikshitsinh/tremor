@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main, phase-0]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # No official image ships both pgvector and PostGIS (docs/DECISIONS.md
+      # P0-002), so the postgres service is a plain `docker run` of our own
+      # image instead of the `services:` block (which only accepts an
+      # already-published image).
+      - name: Build postgres image
+        run: docker build -t tremor-postgres ./infra/postgres
+
+      - name: Start postgres
+        run: |
+          docker run -d --name tremor-postgres \
+            -e POSTGRES_DB=tremor -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+            -p 5432:5432 tremor-postgres
+
+      - name: Start redis
+        run: docker run -d --name tremor-redis -p 6379:6379 redis:7-alpine
+
+      - name: Wait for postgres and redis
+        run: |
+          for i in $(seq 1 30); do
+            docker exec tremor-postgres pg_isready -U postgres -d tremor && break
+            sleep 2
+          done
+          for i in $(seq 1 30); do
+            docker exec tremor-redis redis-cli ping && break
+            sleep 2
+          done
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.32"
+          enable-cache: true
+
+      - run: uv python install 3.12
+      - run: uv sync --all-packages
+
+      - name: Ruff
+        run: uv run ruff check .
+
+      - name: Mypy
+        run: |
+          uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
+            api/migrations/env.py worker/src worker/tests agents/src agents/tests
+
+      - name: Alembic migrate
+        env:
+          OWNER_DATABASE_URL: postgresql+asyncpg://tremor_owner:tremor_owner_dev_pw@localhost:5432/tremor
+        run: cd api && uv run --project .. alembic upgrade head
+
+      - name: Seed fixtures
+        env:
+          DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor
+        run: uv run python api/scripts/seed.py
+
+      - name: Pytest (against the real postgres/redis above, never mocked)
+        env:
+          DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor
+          REDIS_URL: redis://localhost:6379/0
+        run: uv run pytest contracts/tests api/tests worker/tests agents/tests
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      # make gen-api needs the FastAPI app importable to export openapi.json,
+      # but not a running server or a database connection.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.11.32"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --package tremor-api
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate API types
+        run: make gen-api
+
+      - name: Lint
+        working-directory: web
+        run: pnpm run lint
+
+      - name: Typecheck
+        working-directory: web
+        run: pnpm run typecheck
+
+      - name: Test
+        working-directory: web
+        run: pnpm test
+
+      - name: Build
+        working-directory: web
+        run: pnpm run build
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: [python, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build postgres image
+        run: docker build -t tremor-postgres:ci ./infra/postgres
+
+      - name: Build api image
+        run: docker build -t tremor-api:ci -f api/Dockerfile .
+
+      - name: Build worker image
+        run: docker build -t tremor-worker:ci -f worker/Dockerfile .
+
+      - name: Build web image
+        run: docker build -t tremor-web:ci -f web/Dockerfile .
