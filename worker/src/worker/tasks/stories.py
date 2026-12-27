@@ -609,10 +609,10 @@ async def _merge_one(session: AsyncSession, *, keep: Story, drop: Story) -> None
     await session.execute(
         text(
             "UPDATE stories SET item_count = :item_count, "
-            "last_seen = GREATEST(last_seen, (SELECT last_seen FROM stories WHERE id = :drop)) "
+            "last_seen = GREATEST(last_seen, :drop_last_seen) "
             "WHERE id = :keep"
         ),
-        {"keep": keep.id, "item_count": new_item_count},
+        {"keep": keep.id, "item_count": new_item_count, "drop_last_seen": drop.last_seen},
     )
     await session.execute(
         text(
