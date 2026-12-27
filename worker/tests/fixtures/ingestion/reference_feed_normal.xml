@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<title>Example Fact Check</title>
+<item>
+<title>Claim that a factory fire in Anand was deliberate is false</title>
+<link>https://example-factcheck.test/articles/fc-1</link>
+<guid>fc-1</guid>
+<description>Our investigation found no evidence the fire was intentional; the claim circulating on social media is unsupported.</description>
+<pubDate>Wed, 07 Jan 2026 09:00:00 GMT</pubDate>
+</item>
+<item>
+<title>No, the viral video of a curfew announcement is not from Surat</title>
+<link>https://example-factcheck.test/articles/fc-2</link>
+<guid>fc-2</guid>
+<description>The video is three years old and was filmed in a different state.</description>
+<pubDate>Wed, 07 Jan 2026 10:30:00 GMT</pubDate>
+</item>
+</channel>
+</rss>

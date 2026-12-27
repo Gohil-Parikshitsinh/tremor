@@ -674,3 +674,43 @@ opaque or not, outside its hash" pattern exactly;
 `test_bluesky_never_embeds_the_did_in_url_or_external_id` and
 `test_bluesky_never_leaks_handle_displayname_or_avatar` both assert this
 directly against built `RawItem`s.
+
+## PA2-006 — `ReferenceFeedConnector` reuses the shared helpers directly, not `build_raw_item`
+
+`build.build_raw_item` returns a `contracts.models.RawItem` — the wrong
+shape for a `reference_articles` row (no `author_handle_hash`, a nullable
+`language` instead of a required one, a `claims` field `RawItem` doesn't
+have). Rather than force reference articles through a `RawItem`-shaped
+function (or add a `reference`-flavoured branch inside `build_raw_item`
+itself, which would have mixed two different storage destinations into one
+shared helper), `ReferenceFeedConnector` calls `normalise_text`,
+`detect_language` and `compute_content_hash` directly and builds a
+`worker.ingestion.store.ReferenceArticleRecord` — the same reuse-not-
+duplication principle `build_raw_item` itself follows, just at a finer
+grain. One deliberate behavioural difference from `RawItem`: an article
+`detect_language` can't confidently place is still kept (`language=None`)
+rather than dropped — a fact-check article is evidence regardless of
+whether its language is machine-identifiable, unlike a `RawItem` destined
+for the language-gated detection pipeline.
+
+## PA2-007 — `RssConnector` gets `follow_redirects=True` and an opt-in title-suffix strip
+
+Two small, backwards-compatible additions needed to actually use Google News
+RSS search through the existing `RssConnector` rather than a new one:
+
+1. **`follow_redirects=True`** on its `httpx.AsyncClient`. Verified live
+   that Google News's Hindi-locale search URL (`hl=hi-IN`) 302-redirects
+   before serving the feed, while the English and Gujarati locales
+   (`hl=en-IN`/`hl=gu-IN`) returned the feed directly — `httpx` does not
+   follow redirects by default, so without this the Hindi query would
+   silently parse to zero entries (a 302 body isn't a feed) rather than
+   erroring, which would have gone unnoticed. No existing feed in
+   `config/sources.yaml` redirects, so this is a pure capability add, not a
+   behaviour change, for every current source — confirmed by re-running the
+   full existing `test_rss_connector_*` suite unchanged after adding it.
+2. **`strip_title_suffix` (constructor kwarg, default `False`)**, surfaced
+   as `config.clean_google_news_titles` in `config/sources.yaml`. Google
+   News RSS always appends `" - <Publisher Name>"` to every entry's title;
+   stripping it (on the *last* `" - "` occurrence, so a headline with its
+   own hyphenated clause isn't mis-split) only runs for a source that opts
+   in, so every other feed's titles are byte-for-byte unchanged.
