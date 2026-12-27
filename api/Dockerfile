@@ -11,6 +11,7 @@ COPY contracts ./contracts
 COPY api ./api
 COPY worker ./worker
 COPY agents ./agents
+COPY enrichment ./enrichment
 
 RUN uv sync --frozen --all-packages
 
