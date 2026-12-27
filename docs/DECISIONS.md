@@ -588,3 +588,51 @@ by `make up`/`pnpm dev` and any environment with normal internet access) is
 unchanged: real OpenStreetMap tiles with the required attribution. Real-tile
 rendering itself is therefore recorded as "not verified" in this
 environment, not assumed to work from the placeholder-tile screenshots.
+
+## PE-001 — calibrate story/signal thresholds on the first 24h of fixtures only
+
+`detection.config.Settings`' defaults (`story_join_threshold=0.72`,
+`story_merge_threshold=0.92`, `signal_spike_ratio=2.0`,
+`provocative_score_floor=0.5`, etc.) were chosen by running
+`EmbeddingStoryDetector`/`WindowSignalDetector` against only the **first 24
+hours** of `fixtures/synthetic_items.jsonl` (with the real `bge-m3` embedder
+where available in this environment — see `eval/stories/report.md` for
+whether it was), never the full 48h or the held-out second 24h. The full and
+second-24h numbers in that report are evaluation results, not inputs to
+threshold choice — tuning on the same data reported as the held-out result
+would overfit 200 synthetic posts and say nothing about real-world
+performance, which the brief explicitly warns against.
+
+## PE-002 — real detectors extend their Protocol methods with optional kwargs for event time/text
+
+`contracts.models.EnrichedItem` has no timestamp field and no raw text
+(`contracts/` is frozen for this phase). But: (1) story/signal detection
+must use each item's own `published_at` (event time) for every window,
+"last seen" and rate calculation, never `datetime.now()`; and (2) title/
+summary generation needs each member's raw text. Rather than request a
+contract change (listed anyway under "Contract change requests" in this
+phase's final report) or thread extra state through global/module scope,
+`EmbeddingStoryDetector.assign`/`WindowSignalDetector.detect` accept the
+exact Protocol-required positional parameters (`item, candidate_stories` /
+`story, items`) plus **keyword-only parameters with defaults**
+(`raw_item`/`now` and `published_at`/`now`/`district_baseline_rate`/
+`older_stories` respectively). This is a Liskov-compatible extension — any
+caller that only knows the `StoryDetector`/`SignalDetector` Protocol can
+still call `assign(item, candidates)`/`detect(story, items)` exactly as
+declared — but real callers (`worker/src/worker/tasks/stories.py`) always
+supply the keyword arguments; omitting them raises `ValueError` rather than
+silently falling back to wall-clock time, so a future caller can't
+accidentally reintroduce wall-clock-time detection logic.
+
+## PE-003 — `Story.area`'s running mean is approximated by `item_count`, not by a separate located-member count
+
+Centroid/area updates on join use a normalized running mean. For the
+embedding centroid this is exact (every member always has one). For `area`
+(a member's optional geocoded location), the mathematically correct running
+mean needs "how many prior members had a location", which `contracts.models.Story`
+(frozen) has no field for — only the overall `item_count`. `stories._mean_area`
+uses `item_count` as the weight instead, which is exact when every member is
+geocoded and only skews when a story accumulates many ungeocoded members
+before a geocoded one arrives. Documented as a known limitation in
+`docs/DETECTION.md`, not fixed by adding a non-contract column: this phase's
+one allowed migration is spent on signal idempotency instead (see PE-004).
