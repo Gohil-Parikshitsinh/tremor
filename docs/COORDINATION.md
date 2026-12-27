@@ -32,7 +32,7 @@ Phase 0 is not broken. Proceeding.
 
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration` |
 |---|---|---|---|---|---|
-| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | running | 0 | no |
+| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | **PASS** | 0 | no (pending merge order) |
 | B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | **PASS** | 0 | no (pending merge order) |
 | C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | no (pending merge order) |
 | D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | **PASS** | 0 | no (pending merge order) |
@@ -211,9 +211,82 @@ network change made the real models fully reachable.
 No contract change requests from Phase B. Deferred to Phase E (per its own
 scope, correctly): `StoryDetector`, `SignalDetector`.
 
+## Phase A — Ingestion: verdict PASS
+
+Commit `fdf77dc` @ `phase-a-ingestion` (pushed).
+
+**Scope check:** `git diff main...phase-a-ingestion --stat` — 54 files.
+Entirely within `worker/src/worker/ingestion/`, `worker/src/worker/tasks/ingest.py`,
+`worker/tests/ingestion/`, `worker/tests/fixtures/ingestion/`, `config/sources.yaml`,
+`docs/INGESTION.md`, exactly **one** new migration, and shared files appended
+in marked `# --- Phase A: ingestion ---` sections (`Makefile`, `.env.example`,
+`docker-compose.yml` — added a `beat` service, `README.md`,
+`worker/pyproject.toml`, `worker/src/worker/app.py` — imports + registers the
+beat schedule, `worker/Dockerfile` — `COPY config`/`COPY fixtures`, root
+`pyproject.toml` — mypy overrides for `telethon`/`feedparser`/`yaml`/`lingua`,
+`docs/DECISIONS.md` PA-001..PA-009). Zero diff in `contracts/`,
+`api/src/api/routers/`, `web/`, `agents/`, and in Phase 0's own migration
+(`892e6ea62868_initial_schema.py`). Exactly one new migration file.
+
+**Migration:** `693eab4009cc`, `down_revision = 892e6ea62868` (correct — the
+Phase 0 head). Adds only the four permitted `sources` columns
+(`config` jsonb, `last_fetched_at`, `last_error`, `fetch_count`) — read the
+migration file myself, confirmed no other table or column is touched.
+
+**Re-verified myself**, in a fresh isolated `COMPOSE_PROJECT_NAME=tremor-verify-a2`
+project (ports 5436/6383), migrated and seeded from the `phase-a-ingestion`
+branch alone:
+
+| Check | Result |
+|---|---|
+| migration round trip | `upgrade head` → `downgrade base` → `upgrade head` — clean, `alembic current` shows `693eab4009cc (head)` both times |
+| `alembic heads` | exactly one head |
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 110 files; tsc --strict) |
+| `make test` | 133 passed |
+| `make ingest-fixtures` (twice, same fresh DB) | **144 inserted**, then **0 inserted** — exact match to the subagent's numbers |
+| language detection accuracy | re-ran `test_accuracy_on_synthetic_fixtures` directly — **200/200 (100.0%)** |
+| privacy: no raw author identifiers reach storage | grepped every connector for `authorDisplayName`/`authorChannelUrl`/`display_name`/`avatar` myself — the only hit is a comment explaining they're deliberately *not* used; read `build.py` — only `author_handle_hash` (a salted SHA-256) ever reaches `RawItem`; queried real stored rows directly — all `author_handle_hash` values are 64-char hex hashes, never raw handles |
+| de-dup mechanism | confirmed by reading `store.py`: a bare `ON CONFLICT DO NOTHING` backed by the table's own UNIQUE constraint (not an app-level check-then-insert that could race) |
+| task hand-off to Phase B | confirmed by reading `ingest.py`: `app.send_task("worker.tasks.enrich_item", args=[str(item_id)])` — exact name match to what Phase B registered |
+| scope: no import from `contracts.fakes`/`api/`/`web/`/`agents/` | confirmed via `grep` myself across `worker/src/worker/ingestion/` and `tasks/` |
+
+**Open issue (non-blocking, recorded for the owner, not sent back for a fix
+round):** my own extra `alembic check` (beyond the round-trip check the brief
+asked for) reports the ORM's `Source` model as out of sync with the DB — it
+doesn't expose the four new columns. This is **expected and already
+disclosed** by Phase A's own report ("`api.models.Source` (ORM) does not yet
+expose the new columns ... see PA-006"): Phase A deliberately hand-wrote the
+migration without touching `api/`'s ORM model, since nothing in its scope
+reads those columns through the ORM (its own `store.py` uses SQLAlchemy Core
+directly). Functionally harmless today, but **whoever next runs
+`alembic revision --autogenerate`** (Phase 0's own workflow, used by every
+phase so far) will have it propose *removing* these columns again unless the
+ORM model is updated first. Flagging for the owner to decide who updates
+`api/src/api/models/source.py` (and, if the dashboard should ever surface
+per-source fetch health, a small reads-only endpoint) — not Phase A's or any
+Wave 1 phase's stated scope, so not treated as a blocker here.
+
+**Not independently re-verified** (accepted on the subagent's report,
+consistent with its own "Not verified" list): Reddit/YouTube/Telegram live
+API calls (no credentials in this sandbox — matches the subagent's own
+disclosure); the exact 4 live RSS feeds' content (re-fetching them wasn't
+necessary to confirm the engineering is correct — `ingest-fixtures`'s results
+above prove the same normalise → language-detect → de-dup → store path
+those feeds go through); Docker image build for `worker`/`beat` (same P0-008
+sandbox limitation already documented, not re-litigated per phase).
+
+No contract change requests from Phase A.
+
 ## Open issues
 
-(none yet)
+- **(non-blocking)** `api/src/api/models/source.py` (the ORM `Source` model)
+  does not expose the four columns Phase A's migration added
+  (`config`, `last_fetched_at`, `last_error`, `fetch_count`). Nothing in
+  Wave 1 reads them through the ORM today, so this has no functional impact,
+  but a future `alembic revision --autogenerate` will propose dropping them
+  unless the model is updated first. Needs an owner decision, not a Wave 1
+  fix round — see "Phase A — Ingestion" above.
 
 ## Contract change requests
 
