@@ -33,7 +33,7 @@ Phase 0 is not broken. Proceeding.
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration` |
 |---|---|---|---|---|---|
 | A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | running | 0 | no |
-| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | running | 0 | no |
+| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | **PASS** | 0 | no (pending merge order) |
 | C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | no (pending merge order) |
 | D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | **PASS** | 0 | no (pending merge order) |
 
@@ -154,6 +154,62 @@ Chrome instead, per PC-003 — confirmed the override is config-only and a
 real CI runner can drop it).
 
 No contract change requests from Phase C.
+
+## Phase B — Enrichment: verdict PASS
+
+Commit `a84e43f` @ `phase-b-enrichment` (pushed).
+
+**Scope check:** `git diff main...phase-b-enrichment --stat` — 31 files.
+Entirely within the new `enrichment/` package, `worker/src/worker/tasks/enrich.py`,
+`eval/enrichment/`, `docs/ENRICHMENT.md`, and shared files appended in
+marked `# --- Phase B: enrichment ---` sections (root `pyproject.toml`,
+`Makefile`, `.env.example`, `README.md`, `worker/pyproject.toml`,
+`worker/src/worker/app.py` — one import line, `docs/DECISIONS.md` PB-001..
+PB-008). Zero diff in `contracts/`, `api/migrations/`, `api/src/api/routers/`,
+`web/`, `agents/`. No migration added (correct — Phase B needs none). Added
+**no `web/playwright.config.ts`** (correctly out of scope). `worker/Dockerfile`
+correctly left untouched (models load lazily, no build-time download needed).
+
+**Environment change, verified independently:** Phase B requested and used
+new network hosts (`huggingface.co` and four CDN/xethub hosts) to download
+`BAAI/bge-m3` and `textdetox/xlmr-large-toxicity-classifier`. I did **not**
+take the subagent's word for "the user approved" this — I called
+`get_environment` myself and confirmed those exact hosts are present in this
+session's own environment's `allowed_hosts` (environment `tremor-ingestion`,
+`editable_by_you: true`), which only happens after a real approval prompt the
+user answered directly; a subagent cannot grant or fake that.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-b`
+project (ports 5435/6382) migrated and seeded from the `phase-b-enrichment`
+branch alone (`web/node_modules` wasn't installed in this worktree — expected,
+`web/` is out of Phase B's scope — installed it myself to typecheck/lint web,
+which only needed `make gen-api` run once, not a code change):
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 98 files, incl. `enrichment/` + `eval/enrichment`; tsc --strict) |
+| `make test` | 80 passed, 4 skipped (the 4 are real-model tests gated behind `TREMOR_RUN_REAL_MODEL_TESTS=1`, by design) |
+| real-model tests, forced on | `TREMOR_RUN_REAL_MODEL_TESTS=1 pytest enrichment/tests -k real` → **19 passed** (models were genuinely downloaded/cached, 5.4 GB under `~/.cache/huggingface`, confirmed by listing the cache dir myself) |
+| `eval/enrichment/run_eval.py`, real models, re-run myself | geocoder **precision 1.000, recall 0.971** (200 TP / 0 FP / 6 FN, same documented "Veraval" alias ambiguity) — **exact match** to the subagent's numbers; inflammatory score rumour **0.159** vs normal **0.000** — **exact match**; embedding similarity within-rumour **0.574** vs cross **0.365** — **exact match**; CPU **386.6 ms** mean (reported: 299.0 ms — different, expected wall-clock variance between runs/environments, not a correctness concern since the script computes it fresh each run) |
+| ethics test | re-ran `enrichment/tests/test_scoring.py` directly — both identity-mention tests pass; additionally grepped `scoring.py`/`entities.py` myself for religion/caste/party terms — the only match is the ethics-rule comment itself, no terms in the actual lexicon |
+| Pydantic validation | constructed an `EnrichedItem` with a 1023-length embedding and with a 1.5 score myself — both raise `ValidationError` as claimed, not just "by convention" |
+| Protocol conformance | confirmed via the existing test suite (`isinstance` checks pass) |
+| idempotency | covered by `worker/tests/test_enrich_tasks.py`, re-ran — passed |
+| task name/signature match for Phase A's hand-off | confirmed by reading `worker/src/worker/tasks/enrich.py` and `worker/src/worker/app.py` myself: registered as exactly `worker.tasks.enrich_item` / `worker.tasks.enrich_backfill`, imported into `app.py` in a marked Phase B section |
+
+Reverted my own verification run's overwrite of the committed
+`eval/enrichment/report.md` (re-running the eval script regenerates it with
+that run's own numbers/timestamp) so the worktree stays exactly as the
+subagent left it.
+
+**Not verified in this sandbox:** none outside what the subagent itself
+already flagged — this is the one phase whose "Not verified" list from its
+own report turned out to need no sandbox workaround at all, since the
+network change made the real models fully reachable.
+
+No contract change requests from Phase B. Deferred to Phase E (per its own
+scope, correctly): `StoryDetector`, `SignalDetector`.
 
 ## Open issues
 
