@@ -97,11 +97,20 @@ flowchart LR
 
 ## Phase plan
 
+**Wave 1 outcome (see `docs/COORDINATION.md`):** Phases A, B, C and D below
+were all built and merged. `StoryDetector`/`SignalDetector` were **descoped
+from Phase B to a new Phase E** during Wave 1 — Phase B shipped real
+`Enricher`/`Geocoder`/`Embedder` only; `stories`/`signals` rows in the merged
+system still come from `make seed`'s hand-planted fixtures, not from real
+detection. The table below is kept as originally written (the Phase 0 plan)
+with the B row and bullet list annotated to match what actually shipped.
+
 | Phase | What it builds | Depends on |
 |---|---|---|
 | **0 (this one)** | Repo scaffold, Docker stack, DB schema, `contracts/` (models, interfaces, fakes), API skeleton, fixtures, web skeleton, labelling guide, CI | — |
 | **A — Ingestion** | Real `Connector` per source type; writes `sources`, `raw_items` | Phase 0's `Connector` protocol + fakes |
-| **B — Enrichment** | Real `Enricher`, `Geocoder`, `Embedder`, `StoryDetector`, `SignalDetector`; writes `enrichments`, `stories`, `story_items`, `signals` | Phase 0's interfaces + fakes + `gazetteer` table |
+| **B — Enrichment** | Real `Enricher`, `Geocoder`, `Embedder`; writes `enrichments`. *(As shipped in Wave 1 — `StoryDetector`/`SignalDetector` moved to Phase E, see note above; `stories`/`story_items`/`signals` are still only `make seed`'s fixtures.)* | Phase 0's interfaces + fakes + `gazetteer` table |
+| **E — Story/signal detection** *(added post-Wave-1)* | Real `StoryDetector`, `SignalDetector`; writes `stories`, `story_items`, `signals` from real clustering/thresholds instead of fixtures | Phase B's real `enrichments` |
 | **agents — Verification** | Real `LLMClient`, `EvidenceSearch`, `Verifier`; replaces the fakes passed into `agents/src/agents/graph.py`'s existing graph | Phase 0's `agents/` skeleton + Phase B's `Story`/`Signal` output |
 | **C — Dashboard** | Real `web/` UI: map, alert list/detail, review actions, live WS updates | Phase 0's API contract (works today against fixture data) |
 | **D — Labelling tool** | Real labelling UI | Phase 0's `/v1/labels*` endpoints (works today) |
@@ -112,8 +121,9 @@ this PR merges** — none of them need to change anything Phase 0 defines, only
 implement against it:
 
 - Phase A implements `Connector`, writes `sources`/`raw_items`.
-- Phase B implements `Enricher`/`Geocoder`/`Embedder`/`StoryDetector`/
-  `SignalDetector`, writes `enrichments`/`stories`/`story_items`/`signals`.
+- Phase B implements `Enricher`/`Geocoder`/`Embedder`, writes `enrichments`.
+  *(Wave 1: `StoryDetector`/`SignalDetector` descoped to Phase E — see the
+  note above the phase table.)*
 - agents implements `LLMClient`/`EvidenceSearch`/`Verifier` inside the
   existing LangGraph skeleton.
 - Phase C builds the real dashboard against the API endpoints in

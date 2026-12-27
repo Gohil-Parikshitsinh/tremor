@@ -20,8 +20,8 @@ RawItem -> EnrichedItem -> Story -> Signal -> AlertCandidate -> Alert
 | `Place` | name, kind, district, lat, lon, confidence | `Geocoder.geocode` (Phase B) | `Enricher`, map UI |
 | `Entity` | text, type, start, end | `Enricher` (Phase B) | dashboard story detail |
 | `EnrichedItem` | item_id, embedding (len 1024), places, location, entities, inflammatory_score, toxicity_score, model_versions | `Enricher.enrich` (Phase B) | `StoryDetector`, `SignalDetector` |
-| `Story` | id, title, summary, centroid (len 1024), area, district, first_seen, last_seen, item_count | `StoryDetector.assign` (Phase B) | `SignalDetector`, `Verifier`, API `/v1/stories`, map |
-| `Signal` | id, story_id, type, score, window_start, window_end, details | `SignalDetector.detect` (Phase B) | `Verifier` / agents |
+| `Story` | id, title, summary, centroid (len 1024), area, district, first_seen, last_seen, item_count | `StoryDetector.assign` (Phase E, deferred; `make seed` hand-plants two stories for Wave 1 demo/test purposes) | `SignalDetector`, `Verifier`, API `/v1/stories`, map |
+| `Signal` | id, story_id, type, score, window_start, window_end, details | `SignalDetector.detect` (Phase E, deferred; `make seed` hand-plants signals for Wave 1 demo/test purposes) | `Verifier` / agents |
 | `Evidence` | source, url, snippet, supports, retrieved_at | `EvidenceSearch.search` (agents) | `Verifier`, dashboard |
 | `AgentStep` | agent, action, input, output, timestamp | agents' LangGraph nodes | `Alert.reasoning` (audit trail shown in the dashboard) |
 | `AlertCandidate` | story_id, risk_score, severity, category, reasoning, evidence | `Verifier.verify` (agents) | whatever persists it as an `Alert` row |
@@ -44,8 +44,8 @@ dismissed), `LabelValue` (rumour, tension, normal).
 | `Enricher` | `enrich(item) -> EnrichedItem` | `FakeEnricher` | Phase B |
 | `Geocoder` | `geocode(text, language) -> list[Place]` | `FakeGeocoder` | Phase B |
 | `Embedder` | `embed(text)`, `embed_batch(texts)` | `FakeEmbedder` | Phase B |
-| `StoryDetector` | `assign(item, candidate_stories) -> Story` | `FakeStoryDetector` | Phase B |
-| `SignalDetector` | `detect(story, items) -> list[Signal]` | `FakeSignalDetector` | Phase B |
+| `StoryDetector` | `assign(item, candidate_stories) -> Story` | `FakeStoryDetector` | Phase E (deferred out of Wave 1; still fake-only as of Wave 1) |
+| `SignalDetector` | `detect(story, items) -> list[Signal]` | `FakeSignalDetector` | Phase E (deferred out of Wave 1; still fake-only as of Wave 1) |
 | `LLMClient` | `complete(prompt, system, temperature) -> str` | `FakeLLMClient` | agents |
 | `EvidenceSearch` | `search(query, max_results) -> list[Evidence]` | `FakeEvidenceSearch` | agents |
 | `Verifier` | `verify(story, evidence) -> AlertCandidate` | `FakeVerifier` | agents (LangGraph) |
@@ -81,15 +81,22 @@ and `docs/DECISIONS.md` P0-003.
 | `GET /health` | — | `{"status": "ok"}` | no dependencies checked |
 | `GET /ready` | — | `{"status": "ready"}` or 503 with per-dependency errors | checks Postgres + Redis |
 | `GET /v1/alerts` | query: `status?, severity?, category?, limit, offset` | `Page[Alert]` | |
+| `GET /v1/alerts/queue` | query: `status?, severity?, category?, district?, limit, offset` | `Page[Alert]` | **Phase C.** Review-queue view of `/v1/alerts` with a `district` filter added |
 | `GET /v1/alerts/{id}` | — | `Alert` or 404 | |
-| `POST /v1/alerts/{id}/review` | `{action: "approve"\|"dismiss", reviewed_by}` | updated `Alert` or 404 | |
+| `POST /v1/alerts/{id}/review` | `{action: "approve"\|"dismiss", reviewed_by, note?}` | updated `Alert` or 404, 409 if already reviewed | **Phase C** added the optional `note`, written to `audit_log` alongside the review |
 | `GET /v1/stories` | query: `limit, offset` | `Page[Story]` | |
 | `GET /v1/stories/{id}` | — | `Story` or 404 | |
+| `GET /v1/stories/{id}/items` | query: `limit, offset` | `Page[RawItem]` | **Phase C.** Fills the "known gap" noted below — story detail's member items |
+| `GET /v1/stories/{id}/signals` | — | `list[Signal]` | **Phase C.** Story detail's signals |
+| `GET /v1/overview` | — | dashboard summary stats (counts by severity/status, newest high-severity alerts) | **Phase C.** New router, `api/src/api/routers/overview.py` |
 | `GET /v1/map/hotspots` | — | `list[Hotspot]` | one point per story with an `area`; carries its highest-risk alert, if any |
 | `GET /v1/items` | query: `limit, offset` | `Page[RawItem]` | |
 | `POST /v1/labels` | `LabelCreateRequest` | `Label` (201) | |
-| `GET /v1/labels/next` | — | `RawItem` or 404 | next item with no `Label` row, oldest `published_at` first |
-| `WS /v1/alerts/ws` | — | one `{"type": "snapshot", ...}` message on connect, then stays open | no push updates yet (Phase 0 only ships the contract) |
+| `GET /v1/labels/next` | query: `sample?` | `LabelItem` or 404 | next item with no `Label` row, oldest `published_at` first; `LabelItem` is a new, Phase-D-only response shape (additive, not a change to `RawItem`) |
+| `GET /v1/labels/progress` | query: `labeller?, sample?` | progress counts (scope, labelled, remaining, by label/language/source_type) | **Phase D** |
+| `GET /v1/labels/export` | query: `format, sample?` | label export (CSV/JSONL), no author/handle field | **Phase D** |
+| `DELETE /v1/labels/{id}` | query: `labeller` | 204, or 403 if `labeller` doesn't match the label's own `labeller` | **Phase D.** Undo; writes an `audit_log` row (`action=label.delete`) |
+| `WS /v1/alerts/ws` | — | one `{"type": "snapshot", ...}` message on connect, then stays open | no push updates yet (Phase 0 only ships the contract; still true after Wave 1) |
 
 `Page[T]` is `{items: list[T], total: int, limit: int, offset: int}`.
 `api/scripts/export_openapi.py` writes `api/openapi.json` from the live
@@ -102,33 +109,56 @@ is typed against.
 labeller can label the same item, which is what Phase H needs to measure
 inter-rater agreement. `POST /v1/labels` always inserts a new row.
 
-Known gaps that are **additive** for the phase that needs them — not contract
-changes, since nothing here needs `contracts/` or the schema to change:
+**Resolved in Wave 1** (were listed here as known gaps in Phase 0; Phase C
+closed all three as new, additive endpoints — no `contracts/` or schema
+change needed): a story's member `raw_items` and `signals` are now served by
+`GET /v1/stories/{id}/items` and `GET /v1/stories/{id}/signals`; the
+dashboard alert queue is served by `GET /v1/alerts/queue` (adds a `district`
+filter) rather than N+1 calls to `/v1/stories/{id}`.
 
-- Nothing returns a story's member `raw_items` or `signals`. A story-detail
-  view needs its own new endpoint; Phase C should add it (e.g. `GET
-  /v1/stories/{id}/items`), since `story_items` and `signals` already carry
-  everything it needs.
-- `Alert` only has `story_id`, not the story's title/area. A dashboard alert
-  list that wants both in one call needs a new, Phase C-owned endpoint (or a
-  join) rather than the N+1 of calling `/v1/stories/{id}` per alert.
-- `GET /v1/items` only takes `limit`/`offset`. Phase D's labelling UI will
-  likely want to filter by `language` or `source_id`; add query params there
-  rather than changing what `RawItem` means.
+Remaining known gap:
+
+- `GET /v1/items` still only takes `limit`/`offset`. Phase D's labelling UI
+  instead gets a purpose-built next-item endpoint (`GET /v1/labels/next`,
+  with `sample` filtering) rather than extending `/v1/items`'s query params —
+  a deliberate choice, not an oversight.
 
 ## Which phase implements what
 
-- **Phase A (Ingestion):** real `Connector`s (one per source type), writes
-  `sources` and `raw_items`.
-- **Phase B (Enrichment):** real `Enricher`, `Geocoder`, `Embedder`,
-  `StoryDetector`, `SignalDetector`, writes `enrichments`, `stories`,
-  `story_items`, `signals`; reads `gazetteer`.
-- **Phase C (Dashboard):** builds against every `/v1/*` endpoint above plus
-  the WS feed; starts from `web/`.
-- **Phase D (Labelling tool):** builds against `/v1/labels`, `/v1/items`,
-  `/v1/labels/next`; writes `labels`.
-- **agents:** real `LLMClient`, `EvidenceSearch`, `Verifier`, wired into
-  `agents/src/agents/graph.py`'s existing two-node graph; produces
-  `AlertCandidate`s that something (worker or API) turns into `alerts` rows.
+Wave 1 actually built Phases A, B, C and D (this section now reflects what
+was merged into `integration`, not just the Phase 0 plan). **Story and
+signal detection (`StoryDetector`, `SignalDetector`) were out of scope for
+Wave 1 and deferred to Phase E**, even though they were originally listed
+under Phase B below — see `docs/DECISIONS.md` for the Wave 1 scope decision
+and `docs/COORDINATION.md` for how Phase B's real `Enricher`/`Geocoder`/
+`Embedder` were independently verified instead.
+
+- **Phase A (Ingestion):** real `Connector`s (RSS, Reddit, YouTube, Telegram,
+  plus a fixture-replay connector), language detection, privacy-preserving
+  author hashing, idempotent de-dup; writes `sources` and `raw_items`;
+  dispatches `worker.tasks.enrich_item` by name for each newly-inserted item.
+- **Phase B (Enrichment):** real `Enricher`, `Geocoder` (gazetteer + `pg_trgm`
+  fuzzy matching), `Embedder` (`BAAI/bge-m3`), toxicity/inflammatory scoring;
+  registers `worker.tasks.enrich_item`/`worker.tasks.enrich_backfill`; writes
+  `enrichments`; reads `gazetteer`. **Does not** implement `StoryDetector`/
+  `SignalDetector` — deferred to Phase E (Wave 1 scope decision).
+- **Phase C (Dashboard):** 5 screens (overview, map, alert queue, alert
+  detail, story detail) against `/v1/alerts*`, `/v1/stories*`, `/v1/overview`,
+  `/v1/map/hotspots`, plus the WS feed; owns `web/src/` outside
+  `web/src/labelling/` and the `alerts.py`/`stories.py`/`map.py`/`overview.py`
+  routers.
+- **Phase D (Labelling tool):** stratified sampling (real
+  `enrichments.inflammatory_score` as the flagged stratum once Phase B has
+  run, keyword fallback otherwise), keyboard-driven UI, Cohen's kappa
+  agreement, privacy-safe export; owns `web/label.html`,
+  `web/src/labelling/`, and the `items.py`/`labels.py` routers; writes
+  `labels`.
+- **agents:** unchanged from Phase 0 in Wave 1 — still the two-node
+  `agents/src/agents/graph.py` graph with its fakes; real `LLMClient`,
+  `EvidenceSearch`, `Verifier` are not yet wired in (future phase).
+- **Phase E (future):** `StoryDetector`, `SignalDetector`, and wiring the
+  real `agents/` verifier into the pipeline so `alerts` rows are produced
+  from genuinely-detected stories/signals rather than only `make seed`'s
+  hand-planted ones.
 - **Phase H (Eval):** reads `labels` and `alerts` to score the pipeline; see
   `eval/README.md`.
