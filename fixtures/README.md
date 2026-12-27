@@ -50,7 +50,17 @@ It contains:
 
 `api/scripts/seed.py` loads this file, and knows the two ranges above well
 enough to also create the matching `stories`, `story_items`, `signals` and
-`alerts` rows (see `make seed`).
+`alerts` rows directly (see `make seed`) — it does **not** run any fake
+through the text to discover them. Don't expect `FakeEmbedder` +
+`FakeStoryDetector` to cluster the 48 rumour posts into one story if you run
+them over this file yourself: `FakeEmbedder`'s vectors are derived from each
+text's hash, with no semantic relationship between paraphrases of the same
+claim, so cosine similarity between two posts about the same planted story is
+no higher than between two unrelated posts. That's expected — the fakes exist
+to prove the wiring compiles and runs, not to approximate real clustering —
+but if you're sanity-checking a real `StoryDetector` against this fixture,
+construct `EnrichedItem`s with embeddings you control (e.g. a shared vector
+for the "same story" group) rather than feeding raw text through the fakes.
 
 Regenerate with the (uncommitted) generator script described in
 `docs/DECISIONS.md` (P0-005) if the dataset ever needs to change; keep the

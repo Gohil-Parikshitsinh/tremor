@@ -98,6 +98,24 @@ by `make gen-api`) turns that into `web/src/api/schema.d.ts` with
 `openapi-typescript`, which `web/src/api/client.ts`'s `openapi-fetch` client
 is typed against.
 
+`labels` deliberately has no uniqueness constraint on `item_id`: more than one
+labeller can label the same item, which is what Phase H needs to measure
+inter-rater agreement. `POST /v1/labels` always inserts a new row.
+
+Known gaps that are **additive** for the phase that needs them — not contract
+changes, since nothing here needs `contracts/` or the schema to change:
+
+- Nothing returns a story's member `raw_items` or `signals`. A story-detail
+  view needs its own new endpoint; Phase C should add it (e.g. `GET
+  /v1/stories/{id}/items`), since `story_items` and `signals` already carry
+  everything it needs.
+- `Alert` only has `story_id`, not the story's title/area. A dashboard alert
+  list that wants both in one call needs a new, Phase C-owned endpoint (or a
+  join) rather than the N+1 of calling `/v1/stories/{id}` per alert.
+- `GET /v1/items` only takes `limit`/`offset`. Phase D's labelling UI will
+  likely want to filter by `language` or `source_id`; add query params there
+  rather than changing what `RawItem` means.
+
 ## Which phase implements what
 
 - **Phase A (Ingestion):** real `Connector`s (one per source type), writes
