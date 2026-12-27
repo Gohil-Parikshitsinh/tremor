@@ -1,0 +1,47 @@
+# Phase A: the list of sources `make sources-sync` upserts into `sources`.
+# See docs/INGESTION.md for the file format, how each connector reads these
+# fields, and how to add a new source.
+#
+# Every RSS URL below was fetched live and confirmed to return a valid feed
+# (see the Phase A final report for the ones that were tried and dropped).
+
+rss:
+  - name: "BBC News Gujarati"
+    url: "https://feeds.bbci.co.uk/gujarati/rss.xml"
+    language_hint: gu
+  - name: "BBC News Hindi"
+    url: "https://feeds.bbci.co.uk/hindi/rss.xml"
+    language_hint: hi
+  - name: "DeshGujarat"
+    url: "https://deshgujarat.com/feed/"
+    language_hint: en
+  - name: "Free Press Journal"
+    url: "https://www.freepressjournal.in/stories.rss"
+    language_hint: en
+
+reddit:
+  - name: "r/gujarat"
+    subreddit: "gujarat"
+  - name: "r/ahmedabad"
+    subreddit: "ahmedabad"
+  - name: "r/surat"
+    subreddit: "surat"
+  - name: "r/vadodara"
+    subreddit: "vadodara"
+  - name: "r/rajkot"
+    subreddit: "rajkot"
+
+youtube:
+  - name: "YouTube: Gujarat local news search"
+    query: "Gujarat local news"
+  - name: "YouTube: Ahmedabad news search"
+    query: "Ahmedabad news today"
+  - name: "YouTube: Surat news search"
+    query: "Surat news today"
+
+# No public Telegram channel handles have been vetted yet. Add entries here as
+# `{name: "...", channel: "@channel_username"}` once confirmed public; the
+# connector disables itself (one log line, nothing else breaks) when
+# TELEGRAM_API_ID/TELEGRAM_API_HASH/TELEGRAM_SESSION_STRING aren't set, so an
+# empty list here is a safe default either way.
+telegram: []

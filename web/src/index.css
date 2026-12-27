@@ -1,1 +1,72 @@
 @import 'tailwindcss';
+
+@theme {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+:root {
+  --color-surface: #f8fafc;
+  --color-surface-raised: #ffffff;
+  --color-ink: #0f172a;
+  --color-ink-muted: #475569;
+  --color-border-subtle: #e2e8f0;
+  --color-accent: #1d4ed8;
+  --color-accent-ink: #ffffff;
+
+  --color-severity-low: #475569;
+  --color-severity-low-bg: #f1f5f9;
+  --color-severity-medium: #92400e;
+  --color-severity-medium-bg: #fef3c7;
+  --color-severity-high: #991b1b;
+  --color-severity-high-bg: #fee2e2;
+
+  --color-status-pending: #1d4ed8;
+  --color-status-pending-bg: #dbeafe;
+  --color-status-approved: #166534;
+  --color-status-approved-bg: #dcfce7;
+  --color-status-dismissed: #334155;
+  --color-status-dismissed-bg: #e2e8f0;
+}
+
+html.dark {
+  --color-surface: #0b1220;
+  --color-surface-raised: #111a2e;
+  --color-ink: #e2e8f0;
+  --color-ink-muted: #94a3b8;
+  --color-border-subtle: #1e293b;
+  --color-accent: #60a5fa;
+  --color-accent-ink: #0b1220;
+
+  --color-severity-low: #cbd5e1;
+  --color-severity-low-bg: #1e293b;
+  --color-severity-medium: #fcd34d;
+  --color-severity-medium-bg: #3f2d05;
+  --color-severity-high: #fca5a5;
+  --color-severity-high-bg: #450a0a;
+
+  --color-status-pending: #93c5fd;
+  --color-status-pending-bg: #172554;
+  --color-status-approved: #86efac;
+  --color-status-approved-bg: #052e16;
+  --color-status-dismissed: #cbd5e1;
+  --color-status-dismissed-bg: #1e293b;
+}
+
+body {
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+/* Visible, high-contrast focus ring everywhere, instead of the browser default
+   (which some UA stylesheets suppress on custom elements). */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.leaflet-container {
+  background-color: var(--color-surface);
+}

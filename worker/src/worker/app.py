@@ -35,6 +35,12 @@ def ping() -> str:
     return "pong"
 
 
+# --- Phase B: enrichment --- registers worker.tasks.enrich_item/enrich_backfill
+# on this Celery app. Imported for its side effect (the @app.task decorators
+# in worker.tasks.enrich); real logic lives there, not here.
+from worker.tasks import enrich as _enrich_tasks  # noqa: E402, F401
+
+
 @app.task(name="worker.tasks.run_fake_ingestion_cycle")
 def run_fake_ingestion_cycle(since_hours: int = 48) -> list[dict[str, Any]]:
     """Fetch + enrich with the fakes; stands in for Phase A/B's real pipeline."""
@@ -51,3 +57,21 @@ def _run_fake_ingestion_cycle(since_hours: int) -> list[dict[str, Any]]:
         return [e.model_dump(mode="json") for e in enriched]
 
     return asyncio.run(_run())
+
+
+# --- Phase A: ingestion ---
+# Registers worker.tasks.ingest's tasks (worker.tasks.ingest_source,
+# worker.tasks.ingest_all, worker.tasks.ingest_fixtures_cycle) on this app, and
+# schedules worker.tasks.ingest_all to run every INGEST_INTERVAL_MINUTES via
+# Celery beat. See worker/src/worker/ingestion/ and docs/INGESTION.md.
+import worker.tasks.ingest  # noqa: E402,F401
+from worker.ingestion.config import get_ingestion_settings as _get_ingestion_settings  # noqa: E402
+
+app.conf.beat_schedule = {
+    **(app.conf.beat_schedule or {}),
+    "ingest-all": {
+        "task": "worker.tasks.ingest_all",
+        "schedule": _get_ingestion_settings().ingest_interval_minutes * 60.0,
+    },
+}
+# --- end Phase A: ingestion ---

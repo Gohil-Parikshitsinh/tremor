@@ -1,8 +1,13 @@
-.PHONY: up down migrate seed test lint typecheck gen-api logs
+.PHONY: up down migrate seed test lint typecheck gen-api logs sources-sync ingest-once ingest-fixtures \
+	label-sample label-export label-agreement label-typecheck label-test
 
 OWNER_DATABASE_URL ?= postgresql+asyncpg://tremor_owner:tremor_owner_dev_pw@localhost:5432/tremor
 DATABASE_URL ?= postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor
 REDIS_URL ?= redis://localhost:6379/0
+# --- Phase A: ingestion ---
+# A real value is required outside tests; see .env.example / docs/INGESTION.md.
+AUTHOR_HASH_SALT ?= change-me-before-real-use
+# --- end Phase A: ingestion ---
 
 ## Start the full stack (postgres, redis, api, worker, web) in the background.
 up:
@@ -22,8 +27,8 @@ seed:
 
 ## Run every test suite (Python, against the real postgres/redis; web).
 test:
-	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" \
-		uv run pytest contracts/tests api/tests worker/tests agents/tests
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run pytest contracts/tests api/tests worker/tests agents/tests enrichment/tests
 	cd web && pnpm test
 
 ## Lint every package.
@@ -34,8 +39,15 @@ lint:
 ## Type-check every package (mypy --strict, tsc --strict).
 typecheck:
 	uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
-		api/migrations/env.py worker/src worker/tests agents/src agents/tests
+		api/migrations/env.py worker/src worker/tests agents/src agents/tests \
+		enrichment/src enrichment/tests eval/enrichment
 	cd web && pnpm run typecheck
+
+# --- Phase B: enrichment ---
+## Evaluate the real enrichment pipeline against fixtures/gazetteer_gujarat.csv
+## and fixtures/synthetic_items.jsonl (requires a seeded database).
+eval-enrichment:
+	DATABASE_URL="$(DATABASE_URL)" uv run python eval/enrichment/run_eval.py
 
 ## Export api/openapi.json and regenerate web/src/api/schema.d.ts from it.
 gen-api:
@@ -45,3 +57,53 @@ gen-api:
 ## Tail logs from the running stack.
 logs:
 	docker compose logs -f
+
+# --- Phase A: ingestion ---
+
+## Upsert config/sources.yaml into the `sources` table.
+sources-sync:
+	DATABASE_URL="$(DATABASE_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli sources-sync
+
+## Run one live ingestion cycle over every active source (real connectors, real APIs).
+ingest-once:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli ingest-once
+
+## Replay fixtures/synthetic_items.jsonl through the real pipeline (no API keys needed).
+ingest-fixtures:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.cli ingest-fixtures
+
+# --- end Phase A: ingestion ---
+
+# --- Phase D: labelling tool ---
+# `eval/labelling/` isn't part of the uv workspace (see docs/CONTRACTS.md),
+# so it isn't in the `test`/`lint`/`typecheck` targets above; `lint` already
+# covers it anyway (`ruff check .` scans the whole repo). `label-typecheck`/
+# `label-test` are its own equivalents for `eval/labelling/` specifically.
+
+NAME ?= v1
+SIZE ?= 400
+SAMPLE ?= v1
+
+## Build a stratified labelling sample: eval/labelling/samples/$(NAME).txt.
+label-sample:
+	DATABASE_URL="$(DATABASE_URL)" uv run python eval/labelling/sample.py --name "$(NAME)" --size "$(SIZE)"
+
+## Export a sample's labels to eval/labelling/exports/ (git-ignored) via the running API.
+label-export:
+	uv run python eval/labelling/export.py --sample "$(SAMPLE)"
+
+## Inter-rater agreement (Cohen's kappa + raw agreement) for a sample; A/B optional.
+label-agreement:
+	DATABASE_URL="$(DATABASE_URL)" uv run python eval/labelling/agreement.py --sample "$(SAMPLE)" $(if $(A),--a "$(A)") $(if $(B),--b "$(B)")
+
+## Type-check eval/labelling/ (not wired into the shared `typecheck` target above).
+label-typecheck:
+	MYPYPATH=eval/labelling uv run mypy eval/labelling --explicit-package-bases --namespace-packages
+
+## Test eval/labelling/ (not wired into the shared `test` target above).
+label-test:
+	uv run pytest eval/labelling/tests
+# --- end Phase D ---

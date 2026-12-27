@@ -36,23 +36,29 @@ line per post, each with: `source_type`, `source_name`, `external_id`, `url`,
 
 It contains:
 
-- **One planted rumour story** (`external_id` `syn-0001`..`syn-0048`): an invented,
+- **One planted rumour story** (`external_id` `syn-0001`..`syn-0047`): an invented,
   false claim that the municipal water supply is contaminated, starting in Anand
   and spreading to Vadodara, Nadiad and Bharuch with rising volume over ~20
-  hours, followed by an official denial (`syn-0048`'s successor — the last
-  rumour-story post is the Anand Municipal Corporation's statement).
-- **One genuine tension story** (`syn-0049`..`syn-0065`): an invented local
+  hours, followed by an official denial (`syn-0047` — the last rumour-story
+  post is the Anand Municipal Corporation's statement).
+- **One genuine tension story** (`syn-0048`..`syn-0064`): an invented local
   dispute — vendors arguing over market-stall placement in Rajkot — escalating
   into more inflammatory language and a police response over several hours.
-- **The rest** (`syn-0066`..`syn-0200`): routine civic updates, weather, sports
+- **The rest** (`syn-0065`..`syn-0200`): routine civic updates, weather, sports
   and culture chatter across Gujarat's cities, unrelated to either planted
   story.
+
+(These boundaries were off by one — `syn-0048` was originally documented and
+coded as the rumour story's last item, but it's actually the tension story's
+first — until Phase B's real `Geocoder` correctly geocoded it into the
+rumour-story query during Wave 1 integration and the mismatch surfaced; see
+`docs/DECISIONS.md` P0-005 and `docs/COORDINATION.md`.)
 
 `api/scripts/seed.py` loads this file, and knows the two ranges above well
 enough to also create the matching `stories`, `story_items`, `signals` and
 `alerts` rows directly (see `make seed`) — it does **not** run any fake
 through the text to discover them. Don't expect `FakeEmbedder` +
-`FakeStoryDetector` to cluster the 48 rumour posts into one story if you run
+`FakeStoryDetector` to cluster the 47 rumour posts into one story if you run
 them over this file yourself: `FakeEmbedder`'s vectors are derived from each
 text's hash, with no semantic relationship between paraphrases of the same
 claim, so cosine similarity between two posts about the same planted story is
@@ -64,5 +70,5 @@ for the "same story" group) rather than feeding raw text through the fakes.
 
 Regenerate with the (uncommitted) generator script described in
 `docs/DECISIONS.md` (P0-005) if the dataset ever needs to change; keep the
-`syn-0001`..`syn-0048` / `syn-0049`..`syn-0065` ranges if you do, since
-`seed.py` depends on them.
+`syn-0001`..`syn-0047` / `syn-0048`..`syn-0064` ranges if you do, since
+`seed.py` and `eval/enrichment/run_eval.py` depend on them.

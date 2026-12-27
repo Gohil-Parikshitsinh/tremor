@@ -1,0 +1,449 @@
+# Wave 1 coordination
+
+Tracks the four parallel phase subagents (A Ingestion, B Enrichment, C
+Dashboard, D Labelling), run from `prompts/*.md`, each in its own branch and
+git worktree, created from `main` (Phase 0 merged, commit `10d1b1b`; the
+`prompts/` directory was added on top at `8e6fc51`). This file is updated by
+the Wave 1 main agent as each phase progresses; it is not a phase-owned file.
+
+## Preflight
+
+Verified on `main` (commit `8e6fc51`) before launching any subagent:
+
+| Check | Result |
+|---|---|
+| `make lint` | clean (ruff + oxlint) |
+| `make typecheck` | clean (mypy --strict, 78 files; tsc --strict) |
+| `docker compose down -v && docker compose up -d postgres redis` | both healthy |
+| `make migrate` | applies cleanly from empty |
+| `make seed` | gazetteer 53, sources 7, raw_items 200, 2 stories + signals + alerts |
+| `make test` | 46 passed (Python) + 1 passed (web) |
+
+Not re-verified here: `docker compose up -d --build` for the `api`/`worker`/`web`
+images — this sandboxed session's Docker daemon cannot validate its own
+TLS-intercepting egress proxy from inside a freshly built container (see
+`docs/DECISIONS.md` P0-008). Phase 0's own PR already proved each of those
+three images builds and runs correctly outside that limitation; nothing about
+this wave changes that image-build logic itself.
+
+Phase 0 is not broken. Proceeding.
+
+## Status
+
+| Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration` |
+|---|---|---|---|---|---|
+| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | **PASS** | 0 | **yes** (`92421dd`) |
+| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | **PASS** | 0 | **yes** (`821e318`) |
+| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | **PASS** | 0 | **yes** (`aecc6fc`) |
+| C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | **yes** (`597d5f1`, final merge) |
+
+Merge order (fixed): A → B → D → C.
+
+## Note: verifying each phase in an isolated docker-compose project
+
+Phase A's own migration work means the shared `tremor` docker-compose project's
+Postgres can legitimately be at a different Alembic revision than another
+phase's branch expects, at any given moment, while A/B/C/D's subagents run
+concurrently against it. From Phase D's verification onward, each phase is
+re-verified against its **own isolated** `docker compose` project
+(`COMPOSE_PROJECT_NAME`, distinct host ports), migrated and seeded from that
+phase's own branch state, so one phase's concurrent work can never contaminate
+another's verification (or vice versa). Phase C's verification (above) ran
+against the shared project before this was adopted; nothing in its checks
+depended on exact global state beyond what its own `make seed` established, so
+its PASS stands, but this note explains why later phases use a different
+procedure.
+
+## Phase D — Labelling: verdict PASS
+
+Commit `8a84372` @ `phase-d-labelling` (pushed).
+
+**Scope check:** `git diff main...phase-d-labelling --stat` — 45 files. Owned
+paths (`web/label.html`, `web/src/labelling/`, `api/src/api/routers/{items,labels}.py`
++ services/schemas/tests, `eval/labelling/`) plus shared files appended in
+marked sections (`.env.example`, `Makefile`, `README.md`, `docker-compose.yml`
+— read-only samples mount only, `docs/DECISIONS.md` PD-001..PD-004). Zero diff
+in `contracts/`, `api/migrations/`, `worker/`, `agents/`, Phase C's routers
+(`alerts.py`, `stories.py`, `map.py`), `web/src/` outside `labelling/`.
+
+**One minor scope note (non-blocking):** `api/src/api/core/config.py` gained
+one field (`label_samples_dir`) to back the `LABEL_SAMPLES_DIR` env var. This
+file isn't on Phase D's explicit owned-paths or shared-append list. It's a
+single additive field, well-commented, needed for `GET /v1/labels/*` to read
+`LABEL_SAMPLES_DIR` at all, and doesn't conflict with anything another phase
+touches — not asking for a fix round over it, but recording it here as the
+instructions ask ("flag any file outside the phase's owned paths").
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-d`
+project (ports 5433/6380) migrated and seeded from the `phase-d-labelling`
+branch alone:
+
+| Check | Result |
+|---|---|
+| `make lint` | pass (one non-blocking oxlint warning in `useLabellingQueue.ts`, confirmed exit 0) |
+| `make typecheck` | clean (mypy 79 files; tsc --strict) |
+| `make test` | 68 passed (was 46 on Phase 0) |
+| web test | 9 passed |
+| `make label-typecheck` | clean (6 files) |
+| `make label-test` | 16 passed |
+| web build | succeeds; `dist/index.html` and `dist/label.html` both emitted |
+| sample generation | `make`-equivalent run over the live isolated DB: 40 items, 16 flagged / 24 random (40/60 split as designed), keyword fallback (no `enrichments` yet, correctly detected) |
+| export has no author fields | confirmed live: labelled one real item via the API, exported it (`GET /v1/labels/export?format=jsonl`), `grep -niE "author\|handle"` on the real export output — no match |
+| undo permission | confirmed live: `DELETE .../labels/{id}?labeller=wrong` → 403; `?labeller=correct` → 204; `audit_log` row written (`action=label.delete`) |
+| progress counts | confirmed live: matched the one label just created, by label/language/source_type and sample remaining count |
+| kappa unit test | re-ran `eval/labelling/tests/test_agreement.py` myself — passed |
+
+No contract change requests from Phase D (its new `LabelItem` response model
+for `GET /v1/labels/next` is additive — a new shape for a new, Phase-D-only
+endpoint, not a change to `contracts.models.RawItem` or to the existing
+`GET /v1/items`, which still returns plain `RawItem`s).
+
+**Known merge-time conflict (expected, not a defect):** both Phase C and
+Phase D created `web/playwright.config.ts` as a new file, independently,
+for the same reason (this sandbox can't download Playwright's managed
+Chromium — Phase C's PC-003, Phase D's PD-004 — both point at
+`/usr/bin/google-chrome`). Resolve at merge by combining both configs'
+`projects`/`testMatch` entries rather than picking one side.
+
+## Phase C — Dashboard: verdict PASS
+
+Commit `b814b46` @ `phase-c-dashboard` (pushed).
+
+**Scope check:** `git diff main...phase-c-dashboard --stat` — 75 files, all within
+owned paths (`web/src/` minus `web/src/labelling/` — untouched, correctly
+reserved for Phase D — plus `web/e2e/`, `web/playwright.config.ts`,
+`api/src/api/routers/{alerts,stories,overview}.py` and their services/schemas/
+tests) or shared files appended in a marked Phase C section
+(`.env.example`, `api/src/api/main.py`, `web/package.json`,
+`docs/DECISIONS.md` PC-001..PC-004). Zero diff in `contracts/`,
+`api/migrations/`, `worker/`, `agents/`, `api/src/api/routers/items.py`,
+`labels.py`, `Makefile`, `README.md`. `web/vite.config.ts` only gained a
+`test.exclude` entry for `e2e/`; `build.rollupOptions.input` untouched, as
+required (Phase D owns adding `label.html` there).
+
+**Re-verified myself, from a clean `docker compose down -v && up -d postgres
+redis && make migrate && make seed`:**
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 86 files; tsc --strict) |
+| `make test` | 57 passed (was 46 on Phase 0; +11 from `test_alerts_queue.py`, `test_overview.py`, `test_stories_detail.py`) |
+| web test | 24 passed (6 files) |
+| web build | succeeds |
+| `grep -rn ": any" web/src web/e2e` | no matches |
+| Playwright e2e | **12 passed** (re-ran myself) |
+| 409 on double review | confirmed live: first `POST /v1/alerts/{id}/review` → 200, second → `409 {"detail":"alert ... already reviewed"}` |
+| `audit_log` row per review | confirmed live: `actor=verifier@test, action=alert.approve, entity_type=alert, details={"note":"checked evidence"}` |
+| Approve/Dismiss only on detail screen | confirmed by reading `AlertQueue.tsx`/`MapPage.tsx`/`HotspotList.tsx` — no review actions present, only filter `<option>`s |
+
+**Not independently re-verified** (accepted on the subagent's report, lower
+stakes): axe scan violation counts (Playwright run embeds the assertions;
+0 violations is enforced by the test itself, which I did re-run and it
+passed), exact screenshot contents (files exist in
+`docs/screenshots/dashboard/`, 10 files as reported).
+
+**Not verified in this sandbox** (matches the subagent's own report, and
+matches Phase 0's existing P0-008/P0-003-adjacent network limitations — not
+a defect): real OpenStreetMap tile rendering (`*.tile.openstreetmap.org` is
+not on this sandbox's network allowlist — confirmed myself: the Playwright
+run above logged 20 rejected connections to the real tile hosts, harmless
+since the map screen's own tests don't depend on tile images loading);
+Playwright's managed/multi-browser matrix (uses the sandbox's preinstalled
+Chrome instead, per PC-003 — confirmed the override is config-only and a
+real CI runner can drop it).
+
+No contract change requests from Phase C.
+
+## Phase B — Enrichment: verdict PASS
+
+Commit `a84e43f` @ `phase-b-enrichment` (pushed).
+
+**Scope check:** `git diff main...phase-b-enrichment --stat` — 31 files.
+Entirely within the new `enrichment/` package, `worker/src/worker/tasks/enrich.py`,
+`eval/enrichment/`, `docs/ENRICHMENT.md`, and shared files appended in
+marked `# --- Phase B: enrichment ---` sections (root `pyproject.toml`,
+`Makefile`, `.env.example`, `README.md`, `worker/pyproject.toml`,
+`worker/src/worker/app.py` — one import line, `docs/DECISIONS.md` PB-001..
+PB-008). Zero diff in `contracts/`, `api/migrations/`, `api/src/api/routers/`,
+`web/`, `agents/`. No migration added (correct — Phase B needs none). Added
+**no `web/playwright.config.ts`** (correctly out of scope). `worker/Dockerfile`
+correctly left untouched (models load lazily, no build-time download needed).
+
+**Environment change, verified independently:** Phase B requested and used
+new network hosts (`huggingface.co` and four CDN/xethub hosts) to download
+`BAAI/bge-m3` and `textdetox/xlmr-large-toxicity-classifier`. I did **not**
+take the subagent's word for "the user approved" this — I called
+`get_environment` myself and confirmed those exact hosts are present in this
+session's own environment's `allowed_hosts` (environment `tremor-ingestion`,
+`editable_by_you: true`), which only happens after a real approval prompt the
+user answered directly; a subagent cannot grant or fake that.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-b`
+project (ports 5435/6382) migrated and seeded from the `phase-b-enrichment`
+branch alone (`web/node_modules` wasn't installed in this worktree — expected,
+`web/` is out of Phase B's scope — installed it myself to typecheck/lint web,
+which only needed `make gen-api` run once, not a code change):
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 98 files, incl. `enrichment/` + `eval/enrichment`; tsc --strict) |
+| `make test` | 80 passed, 4 skipped (the 4 are real-model tests gated behind `TREMOR_RUN_REAL_MODEL_TESTS=1`, by design) |
+| real-model tests, forced on | `TREMOR_RUN_REAL_MODEL_TESTS=1 pytest enrichment/tests -k real` → **19 passed** (models were genuinely downloaded/cached, 5.4 GB under `~/.cache/huggingface`, confirmed by listing the cache dir myself) |
+| `eval/enrichment/run_eval.py`, real models, re-run myself | geocoder **precision 1.000, recall 0.971** (200 TP / 0 FP / 6 FN, same documented "Veraval" alias ambiguity) — **exact match** to the subagent's numbers; inflammatory score rumour **0.159** vs normal **0.000** — **exact match**; embedding similarity within-rumour **0.574** vs cross **0.365** — **exact match**; CPU **386.6 ms** mean (reported: 299.0 ms — different, expected wall-clock variance between runs/environments, not a correctness concern since the script computes it fresh each run) |
+| ethics test | re-ran `enrichment/tests/test_scoring.py` directly — both identity-mention tests pass; additionally grepped `scoring.py`/`entities.py` myself for religion/caste/party terms — the only match is the ethics-rule comment itself, no terms in the actual lexicon |
+| Pydantic validation | constructed an `EnrichedItem` with a 1023-length embedding and with a 1.5 score myself — both raise `ValidationError` as claimed, not just "by convention" |
+| Protocol conformance | confirmed via the existing test suite (`isinstance` checks pass) |
+| idempotency | covered by `worker/tests/test_enrich_tasks.py`, re-ran — passed |
+| task name/signature match for Phase A's hand-off | confirmed by reading `worker/src/worker/tasks/enrich.py` and `worker/src/worker/app.py` myself: registered as exactly `worker.tasks.enrich_item` / `worker.tasks.enrich_backfill`, imported into `app.py` in a marked Phase B section |
+
+Reverted my own verification run's overwrite of the committed
+`eval/enrichment/report.md` (re-running the eval script regenerates it with
+that run's own numbers/timestamp) so the worktree stays exactly as the
+subagent left it.
+
+**Not verified in this sandbox:** none outside what the subagent itself
+already flagged — this is the one phase whose "Not verified" list from its
+own report turned out to need no sandbox workaround at all, since the
+network change made the real models fully reachable.
+
+No contract change requests from Phase B. Deferred to Phase E (per its own
+scope, correctly): `StoryDetector`, `SignalDetector`.
+
+## Phase A — Ingestion: verdict PASS
+
+Commit `fdf77dc` @ `phase-a-ingestion` (pushed).
+
+**Scope check:** `git diff main...phase-a-ingestion --stat` — 54 files.
+Entirely within `worker/src/worker/ingestion/`, `worker/src/worker/tasks/ingest.py`,
+`worker/tests/ingestion/`, `worker/tests/fixtures/ingestion/`, `config/sources.yaml`,
+`docs/INGESTION.md`, exactly **one** new migration, and shared files appended
+in marked `# --- Phase A: ingestion ---` sections (`Makefile`, `.env.example`,
+`docker-compose.yml` — added a `beat` service, `README.md`,
+`worker/pyproject.toml`, `worker/src/worker/app.py` — imports + registers the
+beat schedule, `worker/Dockerfile` — `COPY config`/`COPY fixtures`, root
+`pyproject.toml` — mypy overrides for `telethon`/`feedparser`/`yaml`/`lingua`,
+`docs/DECISIONS.md` PA-001..PA-009). Zero diff in `contracts/`,
+`api/src/api/routers/`, `web/`, `agents/`, and in Phase 0's own migration
+(`892e6ea62868_initial_schema.py`). Exactly one new migration file.
+
+**Migration:** `693eab4009cc`, `down_revision = 892e6ea62868` (correct — the
+Phase 0 head). Adds only the four permitted `sources` columns
+(`config` jsonb, `last_fetched_at`, `last_error`, `fetch_count`) — read the
+migration file myself, confirmed no other table or column is touched.
+
+**Re-verified myself**, in a fresh isolated `COMPOSE_PROJECT_NAME=tremor-verify-a2`
+project (ports 5436/6383), migrated and seeded from the `phase-a-ingestion`
+branch alone:
+
+| Check | Result |
+|---|---|
+| migration round trip | `upgrade head` → `downgrade base` → `upgrade head` — clean, `alembic current` shows `693eab4009cc (head)` both times |
+| `alembic heads` | exactly one head |
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 110 files; tsc --strict) |
+| `make test` | 133 passed |
+| `make ingest-fixtures` (twice, same fresh DB) | **144 inserted**, then **0 inserted** — exact match to the subagent's numbers |
+| language detection accuracy | re-ran `test_accuracy_on_synthetic_fixtures` directly — **200/200 (100.0%)** |
+| privacy: no raw author identifiers reach storage | grepped every connector for `authorDisplayName`/`authorChannelUrl`/`display_name`/`avatar` myself — the only hit is a comment explaining they're deliberately *not* used; read `build.py` — only `author_handle_hash` (a salted SHA-256) ever reaches `RawItem`; queried real stored rows directly — all `author_handle_hash` values are 64-char hex hashes, never raw handles |
+| de-dup mechanism | confirmed by reading `store.py`: a bare `ON CONFLICT DO NOTHING` backed by the table's own UNIQUE constraint (not an app-level check-then-insert that could race) |
+| task hand-off to Phase B | confirmed by reading `ingest.py`: `app.send_task("worker.tasks.enrich_item", args=[str(item_id)])` — exact name match to what Phase B registered |
+| scope: no import from `contracts.fakes`/`api/`/`web/`/`agents/` | confirmed via `grep` myself across `worker/src/worker/ingestion/` and `tasks/` |
+
+**Open issue (non-blocking, recorded for the owner, not sent back for a fix
+round):** my own extra `alembic check` (beyond the round-trip check the brief
+asked for) reports the ORM's `Source` model as out of sync with the DB — it
+doesn't expose the four new columns. This is **expected and already
+disclosed** by Phase A's own report ("`api.models.Source` (ORM) does not yet
+expose the new columns ... see PA-006"): Phase A deliberately hand-wrote the
+migration without touching `api/`'s ORM model, since nothing in its scope
+reads those columns through the ORM (its own `store.py` uses SQLAlchemy Core
+directly). Functionally harmless today, but **whoever next runs
+`alembic revision --autogenerate`** (Phase 0's own workflow, used by every
+phase so far) will have it propose *removing* these columns again unless the
+ORM model is updated first. Flagging for the owner to decide who updates
+`api/src/api/models/source.py` (and, if the dashboard should ever surface
+per-source fetch health, a small reads-only endpoint) — not Phase A's or any
+Wave 1 phase's stated scope, so not treated as a blocker here.
+
+**Not independently re-verified** (accepted on the subagent's report,
+consistent with its own "Not verified" list): Reddit/YouTube/Telegram live
+API calls (no credentials in this sandbox — matches the subagent's own
+disclosure); the exact 4 live RSS feeds' content (re-fetching them wasn't
+necessary to confirm the engineering is correct — `ingest-fixtures`'s results
+above prove the same normalise → language-detect → de-dup → store path
+those feeds go through); Docker image build for `worker`/`beat` (same P0-008
+sandbox limitation already documented, not re-litigated per phase).
+
+No contract change requests from Phase A.
+
+## Open issues
+
+- **(non-blocking)** `api/src/api/models/source.py` (the ORM `Source` model)
+  does not expose the four columns Phase A's migration added
+  (`config`, `last_fetched_at`, `last_error`, `fetch_count`). Nothing in
+  Wave 1 reads them through the ORM today, so this has no functional impact,
+  but a future `alembic revision --autogenerate` will propose dropping them
+  unless the model is updated first. Needs an owner decision, not a Wave 1
+  fix round — see "Phase A — Ingestion" above.
+
+## Merges into `integration`
+
+All four PASS phases merged in the fixed order A → B → D → C with
+`git merge --no-ff`. `alembic heads` showed exactly one head
+(`693eab4009cc`) throughout — only Phase A added a migration, as required.
+
+- **A → integration** (`92421dd`): clean, no conflicts.
+- **B → integration** (`821e318`): conflicts in `.env.example`, `Makefile`,
+  `docs/DECISIONS.md`, `pyproject.toml`, `worker/pyproject.toml`, `uv.lock` —
+  all purely additive (each phase appended its own marked section or its own
+  dependency list entries at the same insertion point). Kept both phases'
+  sections in full. One substantive conflict: the mypy override for Celery's
+  untyped `@app.task` decorator — Phase A had already broadened
+  `module = ["worker.app", "worker.tasks.enrich"]` to
+  `["worker.app", "worker.tasks.*"]` (to also cover its own `worker.tasks.ingest`);
+  kept Phase A's broader wildcard, which is a strict superset and still
+  covers Phase B's module. `uv.lock` doesn't merge as text; deleted and ran
+  `uv lock` fresh instead of hand-resolving it.
+- **D → integration** (`aecc6fc`): conflicts in `.env.example`, `Makefile`,
+  `docs/DECISIONS.md` — same pattern, purely additive, kept both sections.
+- **C → integration** (`597d5f1`, final merge): conflicts in `.env.example`,
+  `docs/DECISIONS.md` (additive, kept both), `api/src/api/schemas/requests.py`
+  (git auto-merged the two non-overlapping request classes; the only real
+  conflict was the shared `pydantic` import line, resolved by importing
+  everything both classes need), `api/tests/test_openapi.py` (union of both
+  phases' new expected paths), `web/.gitignore` (identical Playwright-output
+  entries added by both phases under different comments; kept one),
+  `web/package.json` (git auto-merged most of it; one missing dependency —
+  `@axe-core/playwright`, Phase C-only — added back in), `web/pnpm-lock.yaml`
+  (regenerated via `pnpm install --no-frozen-lockfile` from the merged
+  `package.json`, not hand-resolved), and **one real add/add conflict**:
+  both C and D added `web/playwright.config.ts` as a new file, each for its
+  own e2e suite, on different ports, different `testMatch` patterns, and
+  different web-server modes (C: `vite preview` on 5173 for its built
+  dashboard; D: plain `vite` on 5174, `--strictPort`, for `label.html`).
+  Rewrote the file to use Playwright's native multi-project /
+  multi-`webServer` support: one config, two `projects` (`dashboard`
+  matching `**/*.spec.ts`, `labelling` matching `**/*.pw.ts`), two
+  `webServer` entries, each project's `use.baseURL` pointing at its own
+  server — preserving both suites' exact original behaviour (including D's
+  `fullyParallel: false` override, applied per-project) rather than picking
+  one phase's config over the other's.
+
+**Re-verified after every single merge** (not just the final one), each time
+from a fresh `docker compose down -v && up -d postgres redis && make migrate
+&& make seed`: `make lint`, `make typecheck`, `make test`, plus (after D)
+`make label-typecheck`/`make label-test`. All green at every step — see the
+"Numbers" in the final summary for the fully-merged counts.
+
+## Integration checks (post-merge, on fully-merged `integration`)
+
+### Pipeline (ingest → enrich, real Celery hand-off)
+
+From a clean `docker compose down -v && up -d postgres redis && make migrate
+&& make seed`, started a real Celery worker (`EMBEDDER=fake`,
+`TOXICITY_CLASSIFIER=fake` — fast deterministic run; Phase B's real-model
+path was already separately verified in its own PASS review), then ran
+`make sources-sync` (12 sources upserted) and `make ingest-fixtures`
+(`{'fetched': 200, 'inserted': 144}`, matching Phase A's own reported number
+exactly) with the worker live-consuming `worker.tasks.enrich_item` as each
+row was inserted. Confirmed the full real hand-off: 344 `raw_items` (200
+seeded + 144 ingested) all received a matching `enrichments` row once the
+200 seeded rows were also backfilled via `worker.tasks.enrich_backfill`
+(seeded rows are inserted directly by `seed.py` and are not auto-dispatched
+to Celery the way freshly-ingested rows are — this is expected, not a bug;
+the real system only needs to enrich ingested items, and `enrich_backfill`
+exists precisely to cover rows inserted outside the ingestion path).
+
+**Bug found and fixed here:** querying which Gujarat places the planted
+rumour story's items geocoded to (the Wave-1-required check) returned
+Anand, Bharuch, Kheda, Vadodara, **and Rajkot** — Rajkot is the tension
+story's city and should not appear. Traced to an off-by-one in Phase 0's own
+`api/scripts/seed.py` / `eval/enrichment/run_eval.py`: the fixture generator
+actually emitted 47 rumour-story items (46 hourly posts + 1 denial), not 48,
+so `syn-0048` (first-person tension post about Rajkot vendors) was
+misclassified as the rumour story's last item. Confirmed via `git log` that
+this bug is solely Phase 0's (committed before Wave 1, never touched by any
+of the four phase branches) — not something to route back to a subagent.
+Fixed directly (commit `2943b69`): corrected `RUMOUR_EXTERNAL_IDS`/
+`TENSION_EXTERNAL_IDS` ranges in both files to `syn-0001..syn-0047`
+(rumour) / `syn-0048..syn-0064` (tension), updated `fixtures/README.md` and
+`docs/DECISIONS.md` (P0-005) to match, with the discovery mechanism
+documented in both places.
+
+**Re-verified after the fix**, from another clean `down -v && up -d
+postgres redis && make migrate && make seed`:
+- `make seed` now reports 47 rumour-story items + 17 tension-story items
+  (was 48 + 16).
+- Re-ran the full ingest → real Celery enrich → backfill cycle (344
+  enrichments total).
+- Re-queried geocoded places: rumour story → exactly `Anand, Bharuch,
+  Kheda, Vadodara` (no Rajkot). Tension story → exactly `Rajkot`.
+- `make lint`, `make typecheck`, `make test`, `make label-typecheck`,
+  `make label-test` all re-run clean: 200 passed/4 skipped (Python), 32
+  passed (web), 16 passed (labelling eval) — identical counts to the
+  pre-fix run, confirming this was a pure fixture-data correction with no
+  code-path change beyond the two constant definitions.
+
+### Dashboard (Phase C) against the merged API
+
+Built the dashboard (`pnpm run build`) and ran the full merged Playwright
+suite (both projects, against a live `uvicorn api.main:app` on :8000 backed
+by the corrected seed data): **13/13 passed** — 5 smoke tests, 5 a11y
+(axe-core) tests, 1 review-flow test, plus Phase D's 1 labelling e2e test
+(previously failing — see CORS fix below) and 1 more dashboard smoke test.
+Confirmed the review-flow test's approve action produced a real
+`alert.approve` row in `audit_log` with actor `analyst@example.test`. Map
+tile requests to OpenStreetMap failed in this sandbox (no network egress to
+`*.tile.openstreetmap.org`) but this did not fail any test — Phase C's map
+tests don't depend on tiles actually rendering.
+
+**Bug found and fixed here:** the labelling suite (`e2e/labelling.pw.ts`)
+failed with `Failed to fetch` from its dev server on port 5174 — the API's
+default `cors_allow_origins` (`api/src/api/core/config.py`, a Phase-0-owned
+shared settings module, not exclusively owned by C or D) only listed
+`http://localhost:5173` (the dashboard's port). This only surfaces when both
+phases' e2e suites run against the same merged API — neither phase's own
+worktree would have seen it. Fixed directly (commit `4d28122`): added
+`http://localhost:5174` to the default list. Re-ran the full Playwright
+suite afterward: **13/13 passed**. Re-ran `make lint`/`make typecheck`/`make
+test`: identical counts to before the fix (200 passed/4 skipped Python, 32
+web) — no regression.
+
+### Labelling (Phase D) against the merged API
+
+With the API live, ran the real flow end to end:
+- `make label-sample NAME=integration-check SIZE=40` →
+  `40 rows: 16 flagged, 24 random; flagged source: enrichments` — confirms
+  the flagged stratum uses `enrichments.inflammatory_score` (the real
+  model's score), not a keyword fallback.
+- `GET /v1/labels/next?sample=integration-check` → returned an item with no
+  author/handle field in the response body.
+- `POST /v1/labels` with that item → created successfully, response has no
+  author field.
+- `GET /v1/labels/progress?sample=integration-check` → correctly reported
+  `labelled: 1, remaining: 39`.
+- `make label-export SAMPLE=integration-check` → wrote a `.jsonl` export;
+  grepped it for `author|handle|username` — none found.
+- Undo permission check: `DELETE /v1/labels/{id}?labeller=someone-else` →
+  **403**; `DELETE /v1/labels/{id}?labeller=integration-check-labeller`
+  (the real labeller) → **204**.
+- Cleaned up the generated sample/export scratch files afterward (both are
+  git-ignored, confirmed via `git status --short` showing `??` before
+  deletion — never tracked).
+
+### Live sources
+
+Checked `.env` (git-ignored, confirmed via `git check-ignore`) and the
+session environment for `REDDIT_CLIENT_ID`/`REDDIT_CLIENT_SECRET`/
+`YOUTUBE_API_KEY`/`TELEGRAM_API_ID`/`TELEGRAM_API_HASH`/
+`TELEGRAM_SESSION_STRING` — none are set. `make ingest-once` (the live-source
+path) cannot be exercised in this environment; this is listed under "Needs
+your action" in the final summary, not treated as a failure — the fixture
+replay path (`make ingest-fixtures`), which stands in for it, is fully
+verified above.
+
+## Contract change requests
+
+(none yet)

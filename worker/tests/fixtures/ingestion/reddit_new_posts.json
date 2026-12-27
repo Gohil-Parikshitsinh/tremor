@@ -1,0 +1,33 @@
+{
+  "kind": "Listing",
+  "data": {
+    "after": null,
+    "children": [
+      {
+        "kind": "t3",
+        "data": {
+          "name": "t3_inventedpost1",
+          "id": "inventedpost1",
+          "title": "Road closure near the main market this weekend",
+          "selftext": "City crews posted a notice about a temporary road closure for repairs.",
+          "author": "invented_user_one",
+          "created_utc": 1767600000.0,
+          "permalink": "/r/example/comments/inventedpost1/road_closure_near_the_main_market_this_weekend/",
+          "url": "https://example.test/notice"
+        }
+      },
+      {
+        "kind": "t3",
+        "data": {
+          "name": "t3_inventedpost2",
+          "id": "inventedpost2",
+          "title": "",
+          "selftext": "",
+          "author": "invented_user_two",
+          "created_utc": 1767600100.0,
+          "permalink": "/r/example/comments/inventedpost2/x/"
+        }
+      }
+    ]
+  }
+}

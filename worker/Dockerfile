@@ -9,6 +9,12 @@ COPY contracts ./contracts
 COPY api ./api
 COPY worker ./worker
 COPY agents ./agents
+COPY enrichment ./enrichment
+# --- Phase A: ingestion --- (config/sources.yaml and fixtures/synthetic_items.jsonl
+# are read at runtime by worker.ingestion.sources_config and the FixtureConnector)
+COPY config ./config
+COPY fixtures ./fixtures
+# --- end Phase A: ingestion ---
 
 RUN uv sync --frozen --all-packages
 
