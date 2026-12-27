@@ -35,9 +35,75 @@ Phase 0 is not broken. Proceeding.
 | A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | running | 0 | no |
 | B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | running | 0 | no |
 | C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | no (pending merge order) |
-| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | running | 0 | no |
+| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | **PASS** | 0 | no (pending merge order) |
 
 Merge order (fixed): A → B → D → C.
+
+## Note: verifying each phase in an isolated docker-compose project
+
+Phase A's own migration work means the shared `tremor` docker-compose project's
+Postgres can legitimately be at a different Alembic revision than another
+phase's branch expects, at any given moment, while A/B/C/D's subagents run
+concurrently against it. From Phase D's verification onward, each phase is
+re-verified against its **own isolated** `docker compose` project
+(`COMPOSE_PROJECT_NAME`, distinct host ports), migrated and seeded from that
+phase's own branch state, so one phase's concurrent work can never contaminate
+another's verification (or vice versa). Phase C's verification (above) ran
+against the shared project before this was adopted; nothing in its checks
+depended on exact global state beyond what its own `make seed` established, so
+its PASS stands, but this note explains why later phases use a different
+procedure.
+
+## Phase D — Labelling: verdict PASS
+
+Commit `8a84372` @ `phase-d-labelling` (pushed).
+
+**Scope check:** `git diff main...phase-d-labelling --stat` — 45 files. Owned
+paths (`web/label.html`, `web/src/labelling/`, `api/src/api/routers/{items,labels}.py`
++ services/schemas/tests, `eval/labelling/`) plus shared files appended in
+marked sections (`.env.example`, `Makefile`, `README.md`, `docker-compose.yml`
+— read-only samples mount only, `docs/DECISIONS.md` PD-001..PD-004). Zero diff
+in `contracts/`, `api/migrations/`, `worker/`, `agents/`, Phase C's routers
+(`alerts.py`, `stories.py`, `map.py`), `web/src/` outside `labelling/`.
+
+**One minor scope note (non-blocking):** `api/src/api/core/config.py` gained
+one field (`label_samples_dir`) to back the `LABEL_SAMPLES_DIR` env var. This
+file isn't on Phase D's explicit owned-paths or shared-append list. It's a
+single additive field, well-commented, needed for `GET /v1/labels/*` to read
+`LABEL_SAMPLES_DIR` at all, and doesn't conflict with anything another phase
+touches — not asking for a fix round over it, but recording it here as the
+instructions ask ("flag any file outside the phase's owned paths").
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-d`
+project (ports 5433/6380) migrated and seeded from the `phase-d-labelling`
+branch alone:
+
+| Check | Result |
+|---|---|
+| `make lint` | pass (one non-blocking oxlint warning in `useLabellingQueue.ts`, confirmed exit 0) |
+| `make typecheck` | clean (mypy 79 files; tsc --strict) |
+| `make test` | 68 passed (was 46 on Phase 0) |
+| web test | 9 passed |
+| `make label-typecheck` | clean (6 files) |
+| `make label-test` | 16 passed |
+| web build | succeeds; `dist/index.html` and `dist/label.html` both emitted |
+| sample generation | `make`-equivalent run over the live isolated DB: 40 items, 16 flagged / 24 random (40/60 split as designed), keyword fallback (no `enrichments` yet, correctly detected) |
+| export has no author fields | confirmed live: labelled one real item via the API, exported it (`GET /v1/labels/export?format=jsonl`), `grep -niE "author\|handle"` on the real export output — no match |
+| undo permission | confirmed live: `DELETE .../labels/{id}?labeller=wrong` → 403; `?labeller=correct` → 204; `audit_log` row written (`action=label.delete`) |
+| progress counts | confirmed live: matched the one label just created, by label/language/source_type and sample remaining count |
+| kappa unit test | re-ran `eval/labelling/tests/test_agreement.py` myself — passed |
+
+No contract change requests from Phase D (its new `LabelItem` response model
+for `GET /v1/labels/next` is additive — a new shape for a new, Phase-D-only
+endpoint, not a change to `contracts.models.RawItem` or to the existing
+`GET /v1/items`, which still returns plain `RawItem`s).
+
+**Known merge-time conflict (expected, not a defect):** both Phase C and
+Phase D created `web/playwright.config.ts` as a new file, independently,
+for the same reason (this sandbox can't download Playwright's managed
+Chromium — Phase C's PC-003, Phase D's PD-004 — both point at
+`/usr/bin/google-chrome`). Resolve at merge by combining both configs'
+`projects`/`testMatch` entries rather than picking one side.
 
 ## Phase C — Dashboard: verdict PASS
 
