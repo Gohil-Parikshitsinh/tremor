@@ -18,7 +18,7 @@ every shared model, interface and API endpoint.
 cp .env.example .env
 make up        # build and start postgres, redis, api, worker, web
 make migrate   # apply the database schema
-make seed      # load the gazetteer, sources, synthetic items and fixture alerts
+make seed      # load the gazetteer, sources and synthetic items
 ```
 
 Then open http://localhost:5173 (web) or http://localhost:8000/docs (API).
@@ -26,6 +26,16 @@ Then open http://localhost:5173 (web) or http://localhost:8000/docs (API).
 Other targets: `make test`, `make lint`, `make typecheck`, `make gen-api`
 (regenerates `web/src/api/schema.d.ts` from the live API), `make logs`,
 `make down`.
+
+<!-- Phase E: story/signal detection -->
+`make seed` no longer hand-plants demo stories/signals/alerts (see
+`docs/DETECTION.md`) — once the worker is running, real items get real
+stories and signals from `detection/`. For a dashboard demo or the dashboard
+e2e suites, which expect two specific demo alerts, run `make seed-demo`
+(`SEED_PLANTED=1`) instead, which does both: everything `make seed` loads,
+plus the two hand-planted stories (rumour in Anand, tension in Rajkot) with
+their signal and alert.
+<!-- end Phase E: story/signal detection -->
 
 <!-- Phase A: ingestion -->
 Ingestion-specific targets: `make sources-sync` (upsert `config/sources.yaml`

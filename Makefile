@@ -1,4 +1,4 @@
-.PHONY: up down migrate seed test lint typecheck gen-api logs sources-sync ingest-once ingest-fixtures \
+.PHONY: up down migrate seed seed-demo test lint typecheck gen-api logs sources-sync ingest-once ingest-fixtures \
 	label-sample label-export label-agreement label-typecheck label-test
 
 OWNER_DATABASE_URL ?= postgresql+asyncpg://tremor_owner:tremor_owner_dev_pw@localhost:5432/tremor
@@ -21,9 +21,14 @@ down:
 migrate:
 	cd api && OWNER_DATABASE_URL="$(OWNER_DATABASE_URL)" uv run --project .. alembic upgrade head
 
-## Load the gazetteer, sources, synthetic items and fixture alerts.
+## Load the gazetteer, sources and synthetic items only (no hand-planted demo data).
 seed:
 	DATABASE_URL="$(DATABASE_URL)" uv run python api/scripts/seed.py
+
+## Like `seed`, but also hand-plants the two demo stories/signals/alerts
+## (rumour in Anand, tension in Rajkot) that the dashboard e2e suites expect.
+seed-demo:
+	DATABASE_URL="$(DATABASE_URL)" SEED_PLANTED=1 uv run python api/scripts/seed.py
 
 ## Run every test suite (Python, against the real postgres/redis; web).
 test:

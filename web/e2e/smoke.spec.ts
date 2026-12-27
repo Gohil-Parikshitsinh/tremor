@@ -1,6 +1,11 @@
 import { expect, test } from './fixtures'
 
-/** One smoke check per screen against the real, seeded API (no mocking). */
+/**
+ * One smoke check per screen against the real, seeded API (no mocking).
+ *
+ * Requires the hand-planted demo stories/alerts: run `make seed-demo` (not
+ * plain `make seed`, which no longer plants them — see docs/DETECTION.md).
+ */
 
 test('Overview screen loads with stats, map and the newest high-severity alerts', async ({
   page,

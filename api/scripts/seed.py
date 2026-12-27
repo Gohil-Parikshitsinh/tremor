@@ -1,5 +1,19 @@
-"""`make seed`: loads the gazetteer, sources, synthetic items and a few fixture
-alerts/stories so the API and web skeleton have something to show.
+"""`make seed`: loads the gazetteer, sources and synthetic items — the data
+every phase's real pipeline (ingestion replay, enrichment, and, from Phase E,
+real story/signal detection) needs to run against.
+
+`make seed-demo` (equivalently: this script run with `SEED_PLANTED=1`) also
+hand-plants two demo stories with a signal and an alert each (the rumour
+story in Anand, the tension story in Rajkot), exactly as `make seed` used to
+unconditionally do before Phase E. Planting is now optional because, once
+Phase E's real `StoryDetector`/`SignalDetector` are wired into
+`worker.tasks.enrich_item`, replaying `fixtures/synthetic_items.jsonl`
+through the real pipeline produces its own stories/signals for those same
+items — the hand-planted rows would otherwise sit alongside and be mistaken
+for real detector output. Suites that specifically exercise the dashboard's
+review flow against a known demo alert (see `web/e2e/review-flow.spec.ts`,
+`smoke.spec.ts`, `a11y.spec.ts`) still need the planted rows and use
+`make seed-demo`.
 
 Idempotent: every row's id is derived deterministically from its natural key
 (uuid5), and every insert uses ON CONFLICT DO NOTHING, so re-running this
@@ -12,6 +26,7 @@ import asyncio
 import csv
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -306,11 +321,19 @@ async def _seed_planted_story(
     print(f"seeded story '{title}' ({len(story_item_ids)} items) + its signal and alert")
 
 
+def _seed_planted_enabled() -> bool:
+    return os.environ.get("SEED_PLANTED", "").strip().lower() in {"1", "true", "yes"}
+
+
 async def main() -> None:
+    plant_demo = _seed_planted_enabled()
     async with get_sessionmaker()() as session:
         await seed_gazetteer(session)
         item_ids_by_external_id = await seed_sources_and_items(session)
-        await seed_fixture_alerts(session, item_ids_by_external_id)
+        if plant_demo:
+            await seed_fixture_alerts(session, item_ids_by_external_id)
+        else:
+            print("skipping hand-planted stories/signals/alerts (set SEED_PLANTED=1 to load them)")
         await session.commit()
     print("done")
 

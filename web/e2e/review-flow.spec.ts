@@ -5,6 +5,9 @@ import { expect, test } from './fixtures'
 // its evidence and reasoning, approve it with a note, and confirm it leaves
 // the pending filter. Resets the alert back to `pending` afterwards (direct
 // SQL against the local seeded Postgres) so the test is repeatable.
+//
+// Requires the hand-planted demo alert: run `make seed-demo` (not plain
+// `make seed`, which no longer plants it — see docs/DETECTION.md).
 const RAJKOT_ALERT_ID = 'df95e8d7-2bbd-5931-8780-f6b2de467b57'
 
 test.afterEach(() => {
