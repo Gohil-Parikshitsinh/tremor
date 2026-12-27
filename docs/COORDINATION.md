@@ -32,10 +32,10 @@ Phase 0 is not broken. Proceeding.
 
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration` |
 |---|---|---|---|---|---|
-| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | **PASS** | 0 | no (pending merge order) |
-| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | **PASS** | 0 | no (pending merge order) |
-| C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | no (pending merge order) |
-| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | **PASS** | 0 | no (pending merge order) |
+| A — Ingestion | `phase-a-ingestion` | `/home/user/tremor-phase-a` | **PASS** | 0 | **yes** (`92421dd`) |
+| B — Enrichment | `phase-b-enrichment` | `/home/user/tremor-phase-b` | **PASS** | 0 | **yes** (`821e318`) |
+| D — Labelling | `phase-d-labelling` | `/home/user/tremor-phase-d` | **PASS** | 0 | **yes** (`aecc6fc`) |
+| C — Dashboard | `phase-c-dashboard` | `/home/user/tremor-phase-c` | **PASS** | 0 | **yes** (`597d5f1`, final merge) |
 
 Merge order (fixed): A → B → D → C.
 
@@ -287,6 +287,55 @@ No contract change requests from Phase A.
   but a future `alembic revision --autogenerate` will propose dropping them
   unless the model is updated first. Needs an owner decision, not a Wave 1
   fix round — see "Phase A — Ingestion" above.
+
+## Merges into `integration`
+
+All four PASS phases merged in the fixed order A → B → D → C with
+`git merge --no-ff`. `alembic heads` showed exactly one head
+(`693eab4009cc`) throughout — only Phase A added a migration, as required.
+
+- **A → integration** (`92421dd`): clean, no conflicts.
+- **B → integration** (`821e318`): conflicts in `.env.example`, `Makefile`,
+  `docs/DECISIONS.md`, `pyproject.toml`, `worker/pyproject.toml`, `uv.lock` —
+  all purely additive (each phase appended its own marked section or its own
+  dependency list entries at the same insertion point). Kept both phases'
+  sections in full. One substantive conflict: the mypy override for Celery's
+  untyped `@app.task` decorator — Phase A had already broadened
+  `module = ["worker.app", "worker.tasks.enrich"]` to
+  `["worker.app", "worker.tasks.*"]` (to also cover its own `worker.tasks.ingest`);
+  kept Phase A's broader wildcard, which is a strict superset and still
+  covers Phase B's module. `uv.lock` doesn't merge as text; deleted and ran
+  `uv lock` fresh instead of hand-resolving it.
+- **D → integration** (`aecc6fc`): conflicts in `.env.example`, `Makefile`,
+  `docs/DECISIONS.md` — same pattern, purely additive, kept both sections.
+- **C → integration** (`597d5f1`, final merge): conflicts in `.env.example`,
+  `docs/DECISIONS.md` (additive, kept both), `api/src/api/schemas/requests.py`
+  (git auto-merged the two non-overlapping request classes; the only real
+  conflict was the shared `pydantic` import line, resolved by importing
+  everything both classes need), `api/tests/test_openapi.py` (union of both
+  phases' new expected paths), `web/.gitignore` (identical Playwright-output
+  entries added by both phases under different comments; kept one),
+  `web/package.json` (git auto-merged most of it; one missing dependency —
+  `@axe-core/playwright`, Phase C-only — added back in), `web/pnpm-lock.yaml`
+  (regenerated via `pnpm install --no-frozen-lockfile` from the merged
+  `package.json`, not hand-resolved), and **one real add/add conflict**:
+  both C and D added `web/playwright.config.ts` as a new file, each for its
+  own e2e suite, on different ports, different `testMatch` patterns, and
+  different web-server modes (C: `vite preview` on 5173 for its built
+  dashboard; D: plain `vite` on 5174, `--strictPort`, for `label.html`).
+  Rewrote the file to use Playwright's native multi-project /
+  multi-`webServer` support: one config, two `projects` (`dashboard`
+  matching `**/*.spec.ts`, `labelling` matching `**/*.pw.ts`), two
+  `webServer` entries, each project's `use.baseURL` pointing at its own
+  server — preserving both suites' exact original behaviour (including D's
+  `fullyParallel: false` override, applied per-project) rather than picking
+  one phase's config over the other's.
+
+**Re-verified after every single merge** (not just the final one), each time
+from a fresh `docker compose down -v && up -d postgres redis && make migrate
+&& make seed`: `make lint`, `make typecheck`, `make test`, plus (after D)
+`make label-typecheck`/`make label-test`. All green at every step — see the
+"Numbers" in the final summary for the fully-merged counts.
 
 ## Contract change requests
 
