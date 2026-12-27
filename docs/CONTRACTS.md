@@ -168,6 +168,14 @@ and `docs/COORDINATION.md` for how Phase B's real `Enricher`/`Geocoder`/
   agreement, privacy-safe export; owns `web/label.html`,
   `web/src/labelling/`, and the `items.py`/`labels.py` routers; writes
   `labels`.
+- **Phase A2 (Free sources):** adds `GdeltConnector`, `BlueskyConnector` and
+  `ReferenceFeedConnector` alongside Phase A's existing connectors (never
+  replacing them — Reddit/YouTube/Telegram stay exactly as built, disabled
+  without credentials); Google News RSS and YouTube-channel RSS feeds
+  through the existing `RssConnector`. Writes `sources`/`raw_items` exactly
+  like Phase A's connectors, except `ReferenceFeedConnector`, which writes
+  only `reference_articles` and never dispatches `worker.tasks.enrich_item`.
+  One contract change: `SourceType` += `gdelt`, `bluesky`.
 - **agents:** unchanged from Phase 0 in Wave 1 — still the two-node
   `agents/src/agents/graph.py` graph with its fakes; real `LLMClient`,
   `EvidenceSearch`, `Verifier` are not yet wired in (future phase).
