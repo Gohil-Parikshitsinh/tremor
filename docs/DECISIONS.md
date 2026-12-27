@@ -588,3 +588,83 @@ by `make up`/`pnpm dev` and any environment with normal internet access) is
 unchanged: real OpenStreetMap tiles with the required attribution. Real-tile
 rendering itself is therefore recorded as "not verified" in this
 environment, not assumed to work from the placeholder-tile screenshots.
+
+## PE-001 — calibrate story/signal thresholds on the first 24h of fixtures only
+
+`detection.config.Settings`' defaults (`story_join_threshold=0.60`,
+`story_merge_threshold=0.92`, `signal_spike_ratio=2.0`,
+`provocative_score_floor=0.5`, etc.) were chosen by running
+`EmbeddingStoryDetector`/`WindowSignalDetector` against only the **first 24
+hours** of `fixtures/synthetic_items.jsonl` with the real `bge-m3` embedder
+(confirmed downloadable in this environment), never the full 48h or the
+held-out second 24h. Concretely: among the planted rumour story's own
+first-24h items, pairwise cosine similarity averaged ~0.58 (min ~0.29, since
+the rumour is paraphrased across English/Hindi/Gujarati/Hinglish, which
+score lower to each other than same-language near-duplicates do), while
+first-24h items unrelated to it averaged ~0.37 similarity to a rumour item
+(max ~0.65) — the originally-planned `0.72` default (picked before this
+measurement) would have left most of the rumour story's own items below the
+join floor. `0.60` was chosen as a threshold inside that gap, trading some
+precision (a few unrelated items can still cross 0.60 and over-merge) for
+materially better recall on the stories the system most needs to catch. The
+full and second-24h B-cubed numbers in `eval/stories/report.md` are
+evaluation results, not inputs to this choice — tuning on the data reported
+as the held-out result would overfit 200 synthetic posts and say nothing
+about real-world performance, which the brief explicitly warns against. The
+precision/recall tradeoff this threshold implies, and that a single global
+cosine floor cannot perfectly separate the two classes in this fixture, are
+recorded as known limitations in `docs/DETECTION.md`.
+
+## PE-002 — real detectors extend their Protocol methods with optional kwargs for event time/text
+
+`contracts.models.EnrichedItem` has no timestamp field and no raw text
+(`contracts/` is frozen for this phase). But: (1) story/signal detection
+must use each item's own `published_at` (event time) for every window,
+"last seen" and rate calculation, never `datetime.now()`; and (2) title/
+summary generation needs each member's raw text. Rather than request a
+contract change (listed anyway under "Contract change requests" in this
+phase's final report) or thread extra state through global/module scope,
+`EmbeddingStoryDetector.assign`/`WindowSignalDetector.detect` accept the
+exact Protocol-required positional parameters (`item, candidate_stories` /
+`story, items`) plus **keyword-only parameters with defaults**
+(`raw_item`/`now` and `published_at`/`now`/`district_baseline_rate`/
+`older_stories` respectively). This is a Liskov-compatible extension — any
+caller that only knows the `StoryDetector`/`SignalDetector` Protocol can
+still call `assign(item, candidates)`/`detect(story, items)` exactly as
+declared — but real callers (`worker/src/worker/tasks/stories.py`) always
+supply the keyword arguments; omitting them raises `ValueError` rather than
+silently falling back to wall-clock time, so a future caller can't
+accidentally reintroduce wall-clock-time detection logic.
+
+## PE-003 — `Story.area`'s running mean is approximated by `item_count`, not by a separate located-member count
+
+Centroid/area updates on join use a normalized running mean. For the
+embedding centroid this is exact (every member always has one). For `area`
+(a member's optional geocoded location), the mathematically correct running
+mean needs "how many prior members had a location", which `contracts.models.Story`
+(frozen) has no field for — only the overall `item_count`. `stories._mean_area`
+uses `item_count` as the weight instead, which is exact when every member is
+geocoded and only skews when a story accumulates many ungeocoded members
+before a geocoded one arrives. Documented as a known limitation in
+`docs/DETECTION.md`, not fixed by adding a non-contract column: this phase's
+one allowed migration is spent on signal idempotency instead.
+
+## PE-004 — `merge_stories` takes the same advisory lock `assign_story` does
+
+Found by an independent reviewer session (not the author), not by this
+phase's own testing: `worker.tasks.merge_stories` originally read/merged
+active stories without taking `assign_story`'s
+`pg_advisory_xact_lock('tremor:story-assignment')`. An in-flight
+`assign_story` picks its "join" candidate, then writes, inside its own
+locked transaction — but if a concurrent, unlocked `merge_stories` run
+deleted that exact candidate story (merging it away) in between, the
+`assign_story` transaction's later `INSERT INTO story_items` would hit a
+foreign-key violation (`story_items.story_id` cascades from `stories.id`),
+raise unhandled, and fail the whole task — leaving that one item unassigned
+until the next `stories_backfill` sweep. Low-probability (the
+`assign_story` critical section is short and `merge_stories` only runs every
+30 minutes) but real and reproducible. Fixed by having `_merge_stories_async`
+take the identical advisory lock as its first statement, for the whole merge
+pass (not just one pair) — the two task types now fully serialize against
+each other, not just against each other's own kind, with no added migration
+or schema change needed.

@@ -7,6 +7,7 @@ members = [
     "tremor-agents",
     "tremor-api",
     "tremor-contracts",
+    "tremor-detection",
     "tremor-enrichment",
     "tremor-worker",
     "tremor-workspace",
@@ -1872,6 +1873,29 @@ dependencies = [
 requires-dist = [{ name = "pydantic", specifier = ">=2.9" }]
 
 [[package]]
+name = "tremor-detection"
+version = "0.1.0"
+source = { editable = "detection" }
+dependencies = [
+    { name = "numpy" },
+    { name = "tremor-contracts" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest-asyncio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.26,<2.0" },
+    { name = "tremor-contracts", editable = "contracts" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest-asyncio", specifier = ">=0.24" }]
+
+[[package]]
 name = "tremor-enrichment"
 version = "0.1.0"
 source = { editable = "enrichment" }
@@ -1922,6 +1946,7 @@ dependencies = [
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "telethon" },
     { name = "tremor-contracts" },
+    { name = "tremor-detection" },
     { name = "tremor-enrichment" },
 ]
 
@@ -1938,6 +1963,7 @@ requires-dist = [
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
     { name = "telethon", specifier = ">=1.36" },
     { name = "tremor-contracts", editable = "contracts" },
+    { name = "tremor-detection", editable = "detection" },
     { name = "tremor-enrichment", editable = "enrichment" },
 ]
 

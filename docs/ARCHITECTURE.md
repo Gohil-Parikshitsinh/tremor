@@ -101,9 +101,17 @@ flowchart LR
 were all built and merged. `StoryDetector`/`SignalDetector` were **descoped
 from Phase B to a new Phase E** during Wave 1 — Phase B shipped real
 `Enricher`/`Geocoder`/`Embedder` only; `stories`/`signals` rows in the merged
-system still come from `make seed`'s hand-planted fixtures, not from real
+system still came from `make seed`'s hand-planted fixtures, not from real
 detection. The table below is kept as originally written (the Phase 0 plan)
 with the B row and bullet list annotated to match what actually shipped.
+
+**Phase E outcome:** done — `detection.stories.EmbeddingStoryDetector`/
+`detection.signals.WindowSignalDetector` (new `detection/` package) now
+produce real `stories`/`story_items`/`signals` from clustering and windowed
+thresholds, wired into `worker.tasks.enrich_item`'s hand-off. `make seed` no
+longer hand-plants demo stories/signals/alerts; `make seed-demo` still does,
+for the dashboard e2e suites. See `docs/DETECTION.md` for the full design
+and `eval/stories/report.md` for the evaluation.
 
 | Phase | What it builds | Depends on |
 |---|---|---|

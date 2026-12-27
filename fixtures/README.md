@@ -56,8 +56,9 @@ rumour-story query during Wave 1 integration and the mismatch surfaced; see
 
 `api/scripts/seed.py` loads this file, and knows the two ranges above well
 enough to also create the matching `stories`, `story_items`, `signals` and
-`alerts` rows directly (see `make seed`) — it does **not** run any fake
-through the text to discover them. Don't expect `FakeEmbedder` +
+`alerts` rows directly when run with `SEED_PLANTED=1` (`make seed-demo`;
+plain `make seed` no longer plants them — see `docs/DETECTION.md`) — it does
+**not** run any fake through the text to discover them. Don't expect `FakeEmbedder` +
 `FakeStoryDetector` to cluster the 47 rumour posts into one story if you run
 them over this file yourself: `FakeEmbedder`'s vectors are derived from each
 text's hash, with no semantic relationship between paraphrases of the same

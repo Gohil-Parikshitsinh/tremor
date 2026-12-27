@@ -280,13 +280,16 @@ No contract change requests from Phase A.
 
 ## Open issues
 
-- **(non-blocking)** `api/src/api/models/source.py` (the ORM `Source` model)
-  does not expose the four columns Phase A's migration added
-  (`config`, `last_fetched_at`, `last_error`, `fetch_count`). Nothing in
-  Wave 1 reads them through the ORM today, so this has no functional impact,
-  but a future `alembic revision --autogenerate` will propose dropping them
-  unless the model is updated first. Needs an owner decision, not a Wave 1
-  fix round — see "Phase A — Ingestion" above.
+- **Closed in Phase E.** `api/src/api/models/source.py` (the ORM `Source`
+  model) now exposes the four columns Phase A's migration
+  (`693eab4009cc`) added — `config` (`JSONB`, server default `'{}'::jsonb`),
+  `last_fetched_at` (nullable `DateTime(timezone=True)`), `last_error`
+  (nullable `Text`), `fetch_count` (`BigInteger`, server default `0`) —
+  with types matching the migration exactly. Verified: on a freshly migrated
+  database (`alembic heads` showing the single head `693eab4009cc`),
+  `alembic revision --autogenerate` now proposes an empty diff (`upgrade`/
+  `downgrade` both `pass`); the generated file was inspected and deleted,
+  not committed.
 
 ## Merges into `integration`
 

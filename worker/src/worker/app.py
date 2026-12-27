@@ -75,3 +75,30 @@ app.conf.beat_schedule = {
     },
 }
 # --- end Phase A: ingestion ---
+
+# --- Phase E: story/signal detection ---
+# Registers worker.tasks.assign_story/detect_signals/detect_signals_all/
+# stories_backfill/merge_stories on this app. worker.tasks.assign_story runs
+# on its own `stories` queue, consumed with Celery concurrency 1 (see
+# docker-compose.yml's `worker-stories` service) so two workers can never
+# create two stories for the same event from queue concurrency alone — the
+# advisory lock in worker.tasks.assign_story is the second, stronger
+# guarantee. See worker/src/worker/tasks/stories.py and docs/DETECTION.md.
+import worker.tasks.stories  # noqa: E402,F401
+
+app.conf.task_routes = {
+    **(app.conf.task_routes or {}),
+    "worker.tasks.assign_story": {"queue": "stories"},
+}
+app.conf.beat_schedule = {
+    **(app.conf.beat_schedule or {}),
+    "detect-signals-all": {
+        "task": "worker.tasks.detect_signals_all",
+        "schedule": 10 * 60.0,
+    },
+    "merge-stories": {
+        "task": "worker.tasks.merge_stories",
+        "schedule": 30 * 60.0,
+    },
+}
+# --- end Phase E: story/signal detection ---
