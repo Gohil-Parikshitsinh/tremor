@@ -1,0 +1,23 @@
+[project]
+name = "tremor-worker"
+version = "0.1.0"
+description = "Tremor Celery app skeleton: task queue wiring for ingestion and enrichment jobs."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "celery>=5.4",
+    "redis>=5.2",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "pydantic-settings>=2.6",
+    "tremor-contracts",
+]
+
+[tool.uv.sources]
+tremor-contracts = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/worker"]

@@ -1,0 +1,53 @@
+"""Celery app skeleton.
+
+Phase 0 ships only the queue wiring and a couple of tasks that prove it works
+end to end using `contracts.fakes` — no real connector, enrichment model or
+story detector. Phase A (ingestion) and Phase B (enrichment) replace the fakes
+used here with real implementations of the same `contracts.interfaces`
+Protocols; the task names and signatures are the contract they build against.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from celery import Celery
+from contracts.fakes import FakeConnector, FakeEnricher
+
+from worker.config import get_settings
+
+settings = get_settings()
+
+app = Celery("tremor", broker=settings.redis_url, backend=settings.redis_url)
+app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    result_serializer="json",
+    timezone="UTC",
+    enable_utc=True,
+)
+
+
+@app.task(name="worker.tasks.ping")
+def ping() -> str:
+    return "pong"
+
+
+@app.task(name="worker.tasks.run_fake_ingestion_cycle")
+def run_fake_ingestion_cycle(since_hours: int = 48) -> list[dict[str, Any]]:
+    """Fetch + enrich with the fakes; stands in for Phase A/B's real pipeline."""
+    return _run_fake_ingestion_cycle(since_hours)
+
+
+def _run_fake_ingestion_cycle(since_hours: int) -> list[dict[str, Any]]:
+    async def _run() -> list[dict[str, Any]]:
+        connector = FakeConnector()
+        enricher = FakeEnricher()
+        since = datetime.now(UTC) - timedelta(hours=since_hours)
+        items = await connector.fetch(since=since)
+        enriched = [await enricher.enrich(item) for item in items]
+        return [e.model_dump(mode="json") for e in enriched]
+
+    return asyncio.run(_run())
