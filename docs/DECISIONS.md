@@ -588,3 +588,69 @@ by `make up`/`pnpm dev` and any environment with normal internet access) is
 unchanged: real OpenStreetMap tiles with the required attribution. Real-tile
 rendering itself is therefore recorded as "not verified" in this
 environment, not assumed to work from the placeholder-tile screenshots.
+
+# --- Phase A2: free sources ---
+
+## PA2-001 — a Redis-backed shared rate limiter for GDELT, not an in-process one
+
+GDELT's own etiquette asks API users for at most one DOC API request every 5
+seconds; `GdeltConnector` can run from any Celery worker process, and more
+than one process can poll its `gdelt:` sources in the same window. An
+in-process limiter (the pattern `ingestion/quota.DailyQuota` already uses for
+YouTube, with its own documented limitation at PA-009) can't coordinate
+across processes. `ingestion/ratelimit.RedisRateLimiter` instead reserves a
+slot atomically in Redis (a Lua script does the read-modify-write, avoiding
+the race a plain GET-then-SET would have across processes): every caller is
+handed the wall-clock time it's allowed to proceed, spaced at least the
+configured interval after the previously-reserved slot, and sleeps until
+then. Verified directly (not just by construction): two separate
+`RedisRateLimiter` instances against the same real local Redis, racing via
+`asyncio.gather`, are provably spaced apart by the full interval
+(`worker/tests/ingestion/test_gdelt_connector.py::
+test_redis_rate_limiter_spaces_out_concurrent_callers`), while a single
+caller with no contention is not delayed at all.
+
+## PA2-002 — `build_raw_item` gets an optional `language_override`
+
+GDELT's DOC API reports each article's own source language (a human-readable
+name like "Hindi"/"Gujarati"), which is far more reliable for a short news
+title than running the existing script/heuristic `detect_language` over it
+— titles are exactly the short, low-signal text PA-004 already documents as
+the hard case for `detect_language`'s English/other-language margin check.
+Rather than duplicate `build_raw_item`'s normalisation/hashing logic in
+`GdeltConnector`, added one optional keyword-only parameter,
+`language_override: Language | None = None`, defaulting to `None` so every
+existing caller (RSS, Reddit, YouTube, Telegram, the fixture connector) is
+unaffected and still gets `detect_language`'s existing behaviour; only
+`GdeltConnector` passes a value, mapped from GDELT's own `language` field
+(dropping the article if GDELT's language doesn't map to `en`/`hi`/`gu`).
+
+## PA2-003 — GDELT: title-only `text`, never the publisher page
+
+The brief for this phase, and GDELT's own API, are explicit that DOC 2.0
+returns article *metadata* (title, URL, domain, language, seen date), never
+the article body. `GdeltConnector` stores the title alone as `RawItem.text`
+and never issues a second request to the linked publisher URL to recover a
+body — both because the brief forbids it (respecting publishers' own access
+controls/paywalls/robots rules, which this phase never bypasses) and because
+GDELT's DOC API is the only endpoint this connector is rate-limited and
+etiquette-approved to call.
+
+## PA2-004 — GDELT/Bluesky host reachability in this validation sandbox
+
+This sandbox's network is allow-listed per host (see PA-007 for the same
+constraint affecting Phase A's own RSS verification). Requested and the
+owner approved adding `api.gdeltproject.org`, `public.api.bsky.app`,
+`bsky.social`, `news.google.com`, `www.youtube.com`, `www.altnews.in`,
+`www.boomlive.in`, `factly.in`, `pib.gov.in`/`www.pib.gov.in` to the
+`tremor-ingestion` environment (the same one PA-007/PB-006 already use).
+Every one of those hosts was reachable and returned a real, parseable
+response **except `api.gdeltproject.org`**: the TLS handshake to it
+consistently reset mid-exchange (confirmed across several retries, at
+different times, with timeouts up to 40s) even though the host itself is
+allow-listed — this reads as GDELT's own server declining/dropping the
+connection (a known behaviour of some public APIs toward cloud/datacenter
+egress ranges), not a proxy policy block. `GdeltConnector`'s live endpoint is
+therefore recorded as "not verified live in this sandbox" in the final
+report; it is still fully fixture-tested, and its query-building/rate-limit/
+language-mapping logic needs no live GDELT response to exercise.

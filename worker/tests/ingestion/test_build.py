@@ -100,3 +100,41 @@ def test_build_raw_item_same_text_yields_same_content_hash_different_ids() -> No
     assert item_a is not None and item_b is not None
     assert item_a.content_hash == item_b.content_hash
     assert item_a.id != item_b.id
+
+
+# --- Phase A2 --- `language_override` (used by GdeltConnector; see
+# docs/DECISIONS.md PA2-002) ---
+
+
+def test_build_raw_item_language_override_bypasses_detection() -> None:
+    now = datetime.now(UTC)
+    # Normal detection would drop this (French), but the override wins.
+    item = build_raw_item(
+        source_id=uuid4(),
+        external_id="ext-7",
+        url=None,
+        author_handle=None,
+        raw_text="Le gouvernement a annoncé de nouvelles mesures pour la ville",
+        published_at=now,
+        collected_at=now,
+        salt="s1",
+        language_override="gu",
+    )
+    assert item is not None
+    assert item.language == "gu"
+
+
+def test_build_raw_item_without_override_keeps_existing_detection_behaviour() -> None:
+    now = datetime.now(UTC)
+    item = build_raw_item(
+        source_id=uuid4(),
+        external_id="ext-8",
+        url=None,
+        author_handle=None,
+        raw_text="Routine civic update about road repairs",
+        published_at=now,
+        collected_at=now,
+        salt="s1",
+    )
+    assert item is not None
+    assert item.language == "en"

@@ -1,0 +1,44 @@
+{
+  "articles": [
+    {
+      "url": "https://example-news.test/articles/gujarat-rumour-1",
+      "url_mobile": "",
+      "title": "Rumour about water contamination spreads in Anand district",
+      "seendate": "20260115083000Z",
+      "socialimage": "https://example-news.test/img/1.jpg",
+      "domain": "example-news.test",
+      "language": "English",
+      "sourcecountry": "India"
+    },
+    {
+      "url": "https://example-samachar.test/articles/hindi-1",
+      "url_mobile": "",
+      "title": "\u0917\u0941\u091c\u0930\u093e\u0924 \u092e\u0947\u0902 \u0905\u092b\u0935\u093e\u0939 \u092a\u0930 \u092a\u0941\u0932\u093f\u0938 \u0938\u0924\u0930\u094d\u0915",
+      "seendate": "20260115090000Z",
+      "socialimage": "",
+      "domain": "example-samachar.test",
+      "language": "Hindi",
+      "sourcecountry": "India"
+    },
+    {
+      "url": "https://example-gujarati.test/articles/gu-1",
+      "url_mobile": "",
+      "title": "\u0a85\u0aae\u0aa6\u0abe\u0ab5\u0abe\u0aa6\u0aae\u0abe\u0a82 \u0ab8\u0ab0\u0a98\u0ab8 \u0aaa\u0ab0 \u0ab5\u0ab9\u0ac0\u0ab5\u0ab9\u0a9f \u0a85\u0a9f\u0a95\u0abe\u0ab5\u0ab5\u0abe\u0aae\u0abe\u0a82 \u0a86\u0ab5\u0ac0",
+      "seendate": "20260115091500Z",
+      "socialimage": "",
+      "domain": "example-gujarati.test",
+      "language": "Gujarati",
+      "sourcecountry": "India"
+    },
+    {
+      "url": "https://example-other.test/articles/fr-1",
+      "url_mobile": "",
+      "title": "Une rumeur se propage dans la ville",
+      "seendate": "20260115093000Z",
+      "socialimage": "",
+      "domain": "example-other.test",
+      "language": "French",
+      "sourcecountry": "India"
+    }
+  ]
+}
