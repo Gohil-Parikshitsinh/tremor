@@ -14,7 +14,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-SourceType = Literal["rss", "reddit", "youtube", "telegram"]
+SourceType = Literal["rss", "reddit", "youtube", "telegram", "gdelt", "bluesky"]
 Language = Literal["en", "hi", "gu", "hinglish"]
 PlaceKind = Literal["state", "district", "city", "town", "area"]
 SignalType = Literal["spike", "fast_spread", "provocative_language", "new_claim"]

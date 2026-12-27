@@ -30,7 +30,9 @@ RawItem -> EnrichedItem -> Story -> Signal -> AlertCandidate -> Alert
 | `GazetteerEntry` | id, name, name_hi, name_gu, aliases, kind, district, lat, lon | `fixtures/gazetteer_gujarat.csv` via `make seed` | `Geocoder` (Phase B) |
 
 Enums (`Literal` types in `contracts.models`): `SourceType` (rss, reddit,
-youtube, telegram), `Language` (en, hi, gu, hinglish), `PlaceKind` (state,
+youtube, telegram, gdelt, bluesky — `gdelt`/`bluesky` added by Phase A2;
+fact-checker/official-source feeds use `rss` with `config.role: "reference"`,
+not a new type), `Language` (en, hi, gu, hinglish), `PlaceKind` (state,
 district, city, town, area), `SignalType` (spike, fast_spread,
 provocative_language, new_claim), `Severity` (low, medium, high),
 `AlertCategory` (rumour, tension), `AlertStatus` (pending, approved,
@@ -69,6 +71,19 @@ column (`enrichments.location`, `stories.area`, `gazetteer.location` —
 created automatically by geoalchemy2, see `docs/DECISIONS.md` P0-010); GIN
 trigram on `gazetteer.name`; B-tree on every timestamp column used for
 filtering or windowing.
+
+**Phase A2** (`api/migrations/versions/1b51caa0b1be_gdelt_bluesky_source_types_reference_.py`)
+adds a `reference_articles` table (`id`, `source_id` fk `sources`, `url`,
+`title`, `summary`, `language`, `published_at`, `collected_at`,
+`content_hash` unique, `claims text[]`), written directly by
+`ReferenceFeedConnector` for fact-checker/official-source feeds. It is
+**evidence for the future verification agents, not content for story/signal
+detection**: rows here are never inserted into `raw_items`, never enriched,
+never clustered, and never sampled for labelling — the future agents phase
+reads it via a real `EvidenceSearch` implementation (today still
+`contracts.fakes.FakeEvidenceSearch`). Indexes: B-tree on `published_at`; GIN
+full-text (`simple` config, so Hindi/Gujarati text is tokenised on
+whitespace rather than English-stemmed) over `title`/`summary`.
 
 Two roles: `tremor_owner` (migrations only, via `OWNER_DATABASE_URL`) and
 `tremor_app` (runtime DML, via `DATABASE_URL`) — see `infra/postgres/init.sql`
