@@ -656,7 +656,9 @@
                     "rss",
                     "reddit",
                     "youtube",
-                    "telegram"
+                    "telegram",
+                    "gdelt",
+                    "bluesky"
                   ],
                   "type": "string"
                 },
@@ -839,7 +841,9 @@
                     "rss",
                     "reddit",
                     "youtube",
-                    "telegram"
+                    "telegram",
+                    "gdelt",
+                    "bluesky"
                   ],
                   "type": "string"
                 },
@@ -1764,7 +1768,9 @@
               "rss",
               "reddit",
               "youtube",
-              "telegram"
+              "telegram",
+              "gdelt",
+              "bluesky"
             ],
             "title": "Source Type"
           },
@@ -2342,7 +2348,9 @@
               "rss",
               "reddit",
               "youtube",
-              "telegram"
+              "telegram",
+              "gdelt",
+              "bluesky"
             ],
             "title": "Source Type"
           },
