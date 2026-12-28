@@ -232,6 +232,123 @@ async def test_new_claim_ignores_older_stories_outside_lookback() -> None:
 # --- score range ---
 
 
+# --- Phase E2: minimum story size ---
+
+
+async def test_no_signal_at_all_below_minimum_story_size() -> None:
+    settings = Settings(
+        signal_min_story_items=5,
+        signal_window_minutes=60,
+        signal_spike_min_count=2,
+        spread_min_districts=1,
+        provocative_min_items=1,
+        provocative_score_floor=0.0,
+        new_claim_min_items=1,
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0 - timedelta(hours=1), item_count=3)
+    items = [_item(f"i{i}", inflammatory=0.9, district="Anand") for i in range(3)]
+    times = _times(items, [T0 - timedelta(minutes=m) for m in (5, 10, 15)])
+    signals = await detector.detect(story, items, published_at=times, now=T0)
+    assert signals == []  # only 3 items, below signal_min_story_items=5
+
+
+async def test_signals_fire_once_minimum_story_size_is_met() -> None:
+    settings = Settings(
+        signal_min_story_items=3, signal_window_minutes=60, signal_spike_min_count=2
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0 - timedelta(hours=10), item_count=3)
+    items = [_item(f"i{i}") for i in range(3)]
+    times = _times(items, [T0 - timedelta(minutes=m) for m in (5, 10, 15)])
+    signals = await detector.detect(story, items, published_at=times, now=T0)
+    assert any(s.type == "spike" for s in signals)
+
+
+# --- Phase E2: distinct-author requirement (spike/fast_spread) ---
+
+
+async def test_spike_does_not_fire_with_a_single_distinct_author() -> None:
+    settings = Settings(
+        signal_window_minutes=60, signal_spike_min_count=2, signal_min_distinct_authors=2
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0 - timedelta(hours=10), item_count=3)
+    items = [_item(f"i{i}") for i in range(3)]
+    times = _times(items, [T0 - timedelta(minutes=m) for m in (5, 10, 15)])
+    author_keys = {item.item_id: "same_author_hash" for item in items}
+    signals = await detector.detect(
+        story, items, published_at=times, now=T0, author_keys=author_keys
+    )
+    assert not any(s.type == "spike" for s in signals)
+
+
+async def test_spike_fires_with_enough_distinct_authors() -> None:
+    settings = Settings(
+        signal_window_minutes=60, signal_spike_min_count=2, signal_min_distinct_authors=2
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0 - timedelta(hours=10), item_count=3)
+    items = [_item(f"i{i}") for i in range(3)]
+    times = _times(items, [T0 - timedelta(minutes=m) for m in (5, 10, 15)])
+    author_keys = {item.item_id: f"author_{i}" for i, item in enumerate(items)}
+    signals = await detector.detect(
+        story, items, published_at=times, now=T0, author_keys=author_keys
+    )
+    assert any(s.type == "spike" for s in signals)
+
+
+async def test_spike_distinct_author_gate_skipped_without_author_keys() -> None:
+    """Omitting author_keys must not start raising or silently blocking
+    everything — see docs/DECISIONS.md PE2-002."""
+    settings = Settings(
+        signal_window_minutes=60, signal_spike_min_count=2, signal_min_distinct_authors=2
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0 - timedelta(hours=10), item_count=3)
+    items = [_item(f"i{i}") for i in range(3)]
+    times = _times(items, [T0 - timedelta(minutes=m) for m in (5, 10, 15)])
+    signals = await detector.detect(story, items, published_at=times, now=T0)  # no author_keys
+    assert any(s.type == "spike" for s in signals)
+
+
+async def test_fast_spread_does_not_fire_with_a_single_distinct_author() -> None:
+    settings = Settings(
+        spread_window_hours=6, spread_min_districts=3, signal_min_distinct_authors=2
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0)
+    items = [_item(f"i{i}", district=d) for i, d in enumerate(["Anand", "Vadodara", "Bharuch"])]
+    times = _times(items, [T0, T0 + timedelta(hours=1), T0 + timedelta(hours=3)])
+    author_keys = {item.item_id: "same_author_hash" for item in items}
+    signals = await detector.detect(
+        story, items, published_at=times, now=T0 + timedelta(hours=4), author_keys=author_keys
+    )
+    assert not any(s.type == "fast_spread" for s in signals)
+
+
+async def test_spam_burst_pattern_fires_nothing() -> None:
+    """The exact shape the Phase E2 brief asks for: one author, many posts,
+    one story, no district spread, no distinct-author diversity anywhere —
+    must not fire a single signal."""
+    settings = Settings(
+        signal_window_minutes=60,
+        signal_spike_min_count=3,
+        signal_spike_ratio=2.0,
+        signal_min_distinct_authors=2,
+        signal_min_story_items=3,
+    )
+    detector = WindowSignalDetector(settings)
+    story = _story(first_seen=T0 - timedelta(hours=2), item_count=15)
+    items = [_item(f"spam{i}", inflammatory=0.8) for i in range(15)]
+    times = _times(items, [T0 - timedelta(minutes=m) for m in range(0, 15 * 4, 4)])
+    author_keys = {item.item_id: "repeat_poster_1" for item in items}
+    signals = await detector.detect(
+        story, items, published_at=times, now=T0, author_keys=author_keys
+    )
+    assert signals == []
+
+
 async def test_all_signal_scores_are_within_0_1() -> None:
     settings = Settings(
         signal_window_minutes=60,

@@ -33,6 +33,12 @@ and add **keyword-only, defaulted** parameters for everything else
 (`raw_item`/`now` and `published_at`/`now`/`district_baseline_rate`/
 `older_stories`, respectively). Omitting them raises `ValueError` rather than
 silently falling back to wall-clock time. See `docs/DECISIONS.md` PE-002.
+Phase E2 added three more keyword-only, defaulted extensions following the
+same rule, but each **disables**, not raises, when omitted (see
+`docs/DECISIONS.md` PE2-002/PE2-003 for why these specifically default to
+"off" rather than erroring): `EmbeddingStoryDetector.assign`'s
+`candidate_members` (anti-chaining) and `WindowSignalDetector.detect`'s
+`author_keys` (the distinct-author/source signal gate).
 
 ## Story detection (`detection.stories.EmbeddingStoryDetector`)
 
@@ -41,12 +47,42 @@ silently falling back to wall-clock time. See `docs/DECISIONS.md` PE-002.
    item's `published_at`, nearest by cosine distance on `stories.centroid`
    (pgvector HNSW index, `vector_cosine_ops`), top `STORY_CANDIDATES`
    (default 10).
-2. **Assignment**: join the best-scoring candidate if
-   `cosine_similarity + (STORY_DISTRICT_BOOST if same district else 0) >= STORY_JOIN_THRESHOLD`;
-   otherwise start a new story. The district boost only ever changes *which*
-   candidate wins or whether the floor is crossed — it never discounts a
-   genuinely better embedding match in favour of a worse one in the right
-   district (it's additive, not a multiplier or override).
+2. **Assignment**: for each candidate, compute
+   `cosine_similarity * time_decay(candidate.last_seen, now)`, then add
+   `STORY_DISTRICT_BOOST` if the item and candidate share a district; join
+   the best-scoring candidate if that score clears the join floor **and**
+   the item passes the anti-chaining check below; otherwise start a new
+   story.
+   - **Time decay** (Phase E2, `STORY_TIME_DECAY_HALF_LIFE_HOURS`, default
+     24h): a candidate's raw cosine similarity is multiplied by
+     `0.5 ** (hours_since_last_seen / half_life)` before comparing it to the
+     floor, so a story that's gone quiet for a long time needs a closer
+     match to keep absorbing new items than one that's still actively
+     posting — reduces drift in long-lived stories. Set to `0` to disable
+     (always 1.0). Measured effect: see "Thresholds and calibration" below.
+   - **Join floor**: `STORY_JOIN_THRESHOLD` (default 0.60) normally, but
+     `STORY_JOIN_THRESHOLD_SHORT_TEXT` (default 0.55) instead when the raw
+     item's text is `STORY_SHORT_TEXT_MAX_CHARS` (default 80) characters or
+     fewer — a terse headline's embedding (GDELT/Google-News style, no body
+     text) is noisier/less discriminative than a full post's, so a lower
+     floor avoids spuriously splitting the same headline, reworded, into
+     separate stories. Not exercised by v1 (no headline-only posts there);
+     see `eval/stories/report_v2.md` for v2's headline-only event.
+   - **District boost**: additive only (never a penalty — see below), raised
+     from 0.03 to **0.12** in Phase E2 (measured effect below). It only ever
+     changes *which* candidate wins or whether the floor is crossed — it
+     never discounts a genuinely better embedding match in favour of a worse
+     one in the right district.
+   - **Anti-chaining** (Phase E2, `STORY_ANTI_CHAIN_MIN_MEMBER_SIMILARITY`
+     default 0.45, `STORY_ANTI_CHAIN_MEMBERS_CHECKED` default 5): even if the
+     best candidate clears the (decayed, boosted) join floor against its
+     *centroid*, the item must also be similar enough to at least one of
+     that story's actual most-central existing members
+     (`detection.stories._passes_anti_chain`) — a drifted centroid alone is
+     not enough, so a story can't absorb a long chain of only-loosely-related
+     items one hop at a time. Skipped entirely (always passes) when the
+     caller doesn't supply `candidate_members` — see `docs/DECISIONS.md`
+     PE2-003.
 3. **Centroid update on join**: normalized running mean of member embeddings
    (`detection._math.running_mean` + `normalize`), weighted by the story's
    `item_count` so far — this is exact (every member always has an
@@ -88,6 +124,56 @@ is a genuine, measured limitation of nearest-centroid clustering on 1024-dim
 dense embeddings with a static threshold, not a bug to "fix" by further
 tuning on the same 200 posts.
 
+### Phase E2 retuning (v1 tuning set; `eval/stories/experiments.md` has the
+full one-at-a-time experiment log, `eval/stories/report.md` the final
+before/after numbers on both v1 and the new held-out `v2` set)
+
+`STORY_JOIN_THRESHOLD` **stays at 0.60** — every attempt to raise it (alone
+or combined with the changes below) cost the v1 rumour's recall, the same
+tradeoff PE-001 already found. Three changes were kept instead, all measured
+on v1 only:
+
+- `STORY_DISTRICT_BOOST` **0.03 -> 0.12**: took both v1 planted events to
+  100% share in one model story (from 85.1%/100%) without touching the join
+  floor.
+- `STORY_TIME_DECAY_HALF_LIFE_HOURS` **24.0** (new): held-out-half B-cubed
+  precision rose 0.129 -> 0.157-0.171, background false-signal rate fell, no
+  recall cost.
+- `STORY_ANTI_CHAIN_MIN_MEMBER_SIMILARITY` **0.45** (new): no measured effect
+  on v1 at this floor (every experiment at 0.20-0.45 was numerically
+  identical to it being off) — kept anyway as a general anti-drift
+  mechanism; it matters more on harder/more diverse real data than v1's 200
+  posts can exercise.
+
+Combined, these take v1's full-window B-cubed from P=0.365 R=0.940 F1=0.526
+to P=0.390 R=0.972 F1=0.557, and the background false-signal rate from
+4/9 (44.4%) to 4/14 (28.6%). On the held-out `v2` set (never used for any of
+the above), the same settings take full-window B-cubed from the unchanged-
+Phase-E baseline's P=0.724 R=0.982 F1=0.833 to P=0.801 R=0.931 F1=0.861 — but
+cost one of v2's four planted events (`rumour_toll_tax`, deliberately the
+hardest hard-positive case: 4+ districts, 4 languages) its share, dropping
+from 85.0% to 40.0%. See `eval/stories/report.md` for the full honest
+discussion of this tradeoff and why it isn't "fixed" here (tuning against v2
+is forbidden by design).
+
+### Merge cohesion floor (Phase E2, `STORY_MERGE_MIN_COHESION`, default 0.35)
+
+`worker.tasks.merge_stories` already required the two candidate stories'
+*centroids* to clear `STORY_MERGE_THRESHOLD` (0.92). Phase E2 added a second,
+members-level check: `detection.stories.merge_keeps_cohesion` computes the
+two stories' combined members' mean pairwise cosine similarity and refuses
+the merge if it falls below `STORY_MERGE_MIN_COHESION`, even though the
+centroids themselves cleared the floor — guards against two small, still-
+noisy stories whose centroids happen to land close together despite their
+actual members not agreeing with each other. Only fetches members for pairs
+that already crossed the centroid-similarity gate (no extra query for every
+pair of active stories). See `docs/DECISIONS.md` PE2-004; unit-tested
+directly (`detection/tests/test_stories.py`) and via a dedicated worker test
+(`worker/tests/test_stories_tasks.py::
+test_merge_stories_skips_a_pair_whose_members_are_not_cohesive`) — not
+exercised by `eval/stories/run_eval.py`'s in-memory replay, since the merge
+pass is a separate periodic task, not part of per-item assignment.
+
 ## Concurrency
 
 Two workers must never create two stories for the same event:
@@ -118,15 +204,45 @@ Every signal's `score` is 0–1 and its `details` carry every number that
 produced it (so an analyst — and later the verification agents — can see
 *why* it fired, not just that it did).
 
+**Phase E2 gates, checked before any individual signal** (docs/DECISIONS.md
+PE2-002, PE2-005): `WindowSignalDetector.detect` returns **no signal at all**
+for a story with fewer than `SIGNAL_MIN_STORY_ITEMS` (default 3) current
+members (checked against the actual item list passed in, not a possibly-
+stale `Story.item_count`), and, when the caller supplies `author_keys` (per-
+item `author_handle_hash`, or `source:{source_id}` when an item has none —
+see PE2-002), no signal at all if the story's overall distinct-author count
+is below `SIGNAL_MIN_DISTINCT_AUTHORS` (default 2) — one voice repeating
+itself isn't organic corroboration. Both gates are no-ops when their inputs
+are omitted (existing callers/tests keep working unchanged). `_spike`/
+`_fast_spread` additionally re-check distinct authors over just their own
+narrower time window (a story's overall authorship can be diverse while its
+latest burst isn't).
+
 - **`spike`**: item count in the latest `SIGNAL_WINDOW_MINUTES` (default 60)
   vs. the story's own earlier rate; falls back to a district baseline rate
   (items/hour mentioning that district over the last 7 days) when the story
   is too young to have its own earlier-items baseline. Needs
-  `SIGNAL_SPIKE_MIN_COUNT` items in the window and a rate ratio ≥
-  `SIGNAL_SPIKE_RATIO`.
+  `SIGNAL_SPIKE_MIN_COUNT` items in the window, a rate ratio ≥
+  `SIGNAL_SPIKE_RATIO`, and (see above) enough distinct authors in that
+  window. **Known limitation** (found via `v2`, docs/DECISIONS.md PE2-005):
+  a story's own early members are its baseline, so *any* real event that
+  starts at zero and organically grows past `SIGNAL_SPIKE_MIN_COUNT` within
+  an hour looks "spiky" by this definition, whether or not it's actually
+  alarming — not distinguished from a genuine anomalous surge. v1's fixture
+  (single-post, non-growing background chatter) never exercised this; v2's
+  background events (sizes 1-30, see `fixtures/generators/make_eval_v2.py`)
+  do, and 87.1% of v2's background model stories fire a signal as a result
+  (`eval/stories/report.md`), almost all of them correctly, purely clustered
+  single real (if mundane) events. Not fixed in this phase (tuning
+  `SIGNAL_SPIKE_RATIO`/`SIGNAL_SPIKE_MIN_COUNT` against v2 is exactly the
+  overfitting the brief forbids); flagged for a future phase to redesign
+  (e.g. requiring co-occurrence with `provocative_language`/`fast_spread`
+  before escalating, or a cross-story "typical growth for this kind of
+  event" baseline instead of the story's own early history).
 - **`fast_spread`**: distinct districts reached within `SPREAD_WINDOW_HOURS`
-  of the story's `first_seen`, needs `SPREAD_MIN_DISTRICTS`; `details`
-  list the districts in order of first appearance and the growth rate
+  of the story's `first_seen`, needs `SPREAD_MIN_DISTRICTS` and (see above)
+  enough distinct authors among the items considered; `details` list the
+  districts in order of first appearance and the growth rate
   (districts/hour).
 - **`provocative_language`**: the `PROVOCATIVE_QUARTILE` (default 0.75,
   i.e. upper quartile) of recent items' `inflammatory_score` must clear
@@ -192,20 +308,40 @@ asserts identical signals (type, score and every detail).
   the older (surviving) story, and writes one `audit_log` row. Takes the same
   advisory lock as `assign_story`, for the whole merge pass, so a story can
   never be merged away while an in-flight assignment is joining it — see
-  `docs/DECISIONS.md` PE-004 (found by independent review).
+  `docs/DECISIONS.md` PE-004 (found by independent review). Phase E2 added a
+  second, members-cohesion check before merging — see "Merge cohesion floor"
+  above (PE2-004).
 
 ## Known limitations
 
 - `Story.area`'s running mean approximates its weight using overall
   `item_count`, not a true located-member count (see above, PE-003).
+- **`spike`/`new_claim` can't tell "a real event organically growing" from
+  "an alarming surge"** — see the `spike` entry above and `docs/DECISIONS.md`
+  PE2-005; found via the held-out `v2` set, not fixable by this phase's
+  one-dataset-at-a-time tuning method without risking overfitting v2.
+- `fixtures/synthetic_eval_v2.jsonl`'s planted `spam_burst_claim` shares
+  enough alarmist phrasing with `rumour_toll_tax` that the two get merged
+  into one model story on both the Phase-E-baseline and Phase-E2-tuned
+  detector, defeating the "must fire no signal" check for that one planted
+  case (docs/DECISIONS.md PE2-005). A content bug in the frozen fixture, not
+  the detector; left as-is (v2 must not be edited after freezing) with a
+  `v3` fixture fix recommended for a future phase.
+- Phase E2's grouping changes (district boost, time decay, anti-chaining)
+  were tuned on v1 only and measurably improve v1 and v2's overall B-cubed
+  precision, but cost one of v2's four planted events (the hardest
+  hard-positive case, a rumour spread across 4+ districts and 4 languages)
+  its detection — see `eval/stories/report.md`'s "Targets: honest
+  assessment" for the full tradeoff.
 - A single global cosine-similarity join threshold cannot perfectly separate
   "the same story, differently phrased" from "an unrelated but
   topically-adjacent item" on this fixture; the chosen threshold trades some
   precision for recall on the stories that matter (see "Thresholds and
   calibration" above).
-- `eval/stories/report.md`'s numbers use the real `bge-m3` embedder but the
-  **fake** toxicity classifier (the real one is a second ~1GB download not
-  exercised in this evaluation run) — `provocative_language` is real but
-  less calibrated than a fully real-model run would make it.
-- All of the above are synthetic-fixture numbers (200 invented posts), not a
-  measure of real-world performance.
+- `eval/stories/report.md`'s final Phase E2 numbers use both the real
+  `bge-m3` embedder and the real `textdetox/xlmr-large-toxicity-classifier`
+  (`TOXICITY_CLASSIFIER=real`) — unlike Phase E's original report, which used
+  the fake toxicity classifier.
+- All of the above are synthetic-fixture numbers (v1: 200 invented posts;
+  v2: 574 invented posts, `fixtures/synthetic_eval_v2.jsonl`), not a measure
+  of real-world performance.

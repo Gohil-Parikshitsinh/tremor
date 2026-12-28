@@ -1,0 +1,81 @@
+[
+  {
+    "pattern": "TASK: triage(?=.*contaminat)(?=.*anand)",
+    "response": {
+      "classification": "factual_claim",
+      "claim_en": "The municipal water supply in Anand is contaminated",
+      "claim_original": "Heard the water supply in Anand got contaminated, is this true??",
+      "claim_language": "en",
+      "has_call_to_action": true,
+      "reason": "Unverified hazard claim with no credible named source, urging people to avoid/share — matches the rumour definition in docs/LABELLING_GUIDE.md."
+    }
+  },
+  {
+    "pattern": "TASK: triage(?=.*rajkot)(?=.*(vendor|stall|market))",
+    "response": {
+      "classification": "event_report",
+      "claim_en": "A vendor dispute at Rajkot's main market escalated into a physical confrontation",
+      "claim_original": "Police deployed at the market after the vendor dispute turned into a shoving match, situation tense.",
+      "claim_language": "en",
+      "has_call_to_action": false,
+      "reason": "Describes a real, escalating conflict between groups rather than a disputed factual claim — matches the tension definition in docs/LABELLING_GUIDE.md."
+    }
+  },
+  {
+    "pattern": "TASK: triage",
+    "response": {
+      "classification": "factual_claim",
+      "claim_en": "(unable to determine a specific claim from the scripted fake LLM fallback)",
+      "claim_original": "",
+      "claim_language": "en",
+      "has_call_to_action": false,
+      "reason": "generic fallback: scripted fake LLM found no specific script entry for this story; conservatively keeps the deterministic score formula in play rather than forcing a drop."
+    }
+  },
+  {
+    "pattern": "TASK: plan_queries(?=.*anand)",
+    "response": {
+      "queries": [
+        "Anand water contamination fact check",
+        "आनंद पानी संदूषण तथ्य जांच",
+        "આણંદ પાણી દૂષણ હકીકત તપાસ"
+      ]
+    }
+  },
+  {
+    "pattern": "TASK: plan_queries(?=.*rajkot)",
+    "response": {
+      "queries": ["Rajkot market vendor dispute police"]
+    }
+  },
+  {
+    "pattern": "TASK: plan_queries",
+    "response": { "queries": [] }
+  },
+  {
+    "pattern": "TASK: fact_check(?:(?!Evidence items:)[\\s\\S])*anand",
+    "response": {
+      "verdicts": [
+        {
+          "verdict": "contradicts",
+          "quote": "Routine testing this week found no contamination in the municipal water supply across Anand"
+        }
+      ]
+    }
+  },
+  {
+    "pattern": "TASK: fact_check(?:(?!Evidence items:)[\\s\\S])*rajkot",
+    "response": {
+      "verdicts": [
+        {
+          "verdict": "supports",
+          "quote": "Rajkot police said a dispute between vendor groups over stall placement at the main market escalated into a shoving match on Tuesday evening"
+        }
+      ]
+    }
+  },
+  {
+    "pattern": "TASK: fact_check",
+    "response": { "verdicts": [] }
+  }
+]

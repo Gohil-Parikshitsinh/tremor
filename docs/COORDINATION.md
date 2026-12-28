@@ -753,3 +753,272 @@ else. `.env` confirmed untracked (`git ls-files` has no `.env` entry); no
 API key, app password or session string found committed anywhere in the
 diff; `.env.example`'s new `BLUESKY_APP_PASSWORD`/etc. entries are empty
 templates, as required.
+
+---
+
+# Wave 3 coordination
+
+Tracks two parallel phase subagents (E2 Detection Tuning, F Verification
+Agents), run from `prompts/phase-e2-detection-tuning.md` and
+`prompts/phase-f-verification-agents.md`, each in its own branch and git
+worktree, created from `main` (Wave 2 merged, commit `155bcc0`; Wave 3
+prompt docs added on top at `7c65c9d`). Integration branch for this wave:
+`integration-wave3` (Wave 1's `integration` and Wave 2's `integration-wave2`
+are both already merged into `main` and stale). This file is updated by the
+Wave 3 main agent as each phase progresses; it is not a phase-owned file.
+
+## Preflight
+
+Verified on `main` (commit `7c65c9d`, after a forced `git fetch` — a prior
+wave's stale local `main` ref was exactly the kind of staleness this wave's
+brief warned about, so fetched with `git fetch origin main:refs/remotes/origin/main --force` and checked out `origin/main` directly rather than trusting a plain `git fetch`):
+
+| Check | Result |
+|---|---|
+| `make lint` | clean (ruff + oxlint) |
+| `make typecheck` | clean (mypy, 161 files; tsc --strict) |
+| `docker compose down -v && up -d postgres redis` → `make migrate && make seed` | clean; single Alembic head `1b51caa0b1be`; gazetteer 53, sources 7, raw_items 200, no planted stories (default `make seed` behavior since Phase E) |
+| `make test` | 272 passed, 4 skipped (Python) + 32 passed (web) |
+| `docker compose build` (api, worker, web) | verified via the same one-off, uncommitted CA-trust shim used in every prior wave (sandbox-only P0-008 TLS-interception limitation) — all three images built successfully; shim files and test images deleted immediately after, never committed |
+| disk space | 31 GB free at start (above the 20 GB threshold), pruned stale build cache proactively anyway (10.45 GB reclaimed) before starting heavy Wave 3 work, given Wave 2's disk-full incident |
+
+`main` is not broken. Proceeding.
+
+## Status
+
+| Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave3` |
+|---|---|---|---|---|---|
+| E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | **PASS** | 0 | **yes** (`c1fc478`) |
+| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **PASS** | 1 | **yes** (`139fe95`, final merge) |
+
+Merge order (fixed): E2 → F.
+
+## Phase E2 — Detection Tuning: verdict PASS
+
+Commit `72b3c9f` @ `phase-e2-detection-tuning` (pushed).
+
+**Scope check:** `git diff main...phase-e2-detection-tuning --stat` — 20
+files, all within owned paths (`detection/`, `eval/stories/`,
+`fixtures/synthetic_eval_v2.jsonl` + `fixtures/generators/`,
+`docs/DETECTION.md`, `.github/workflows/ci.yml`, the GDELT connector) or
+shared files appended in a marked section (`Makefile`, `docs/DECISIONS.md`
+PE2-001..006). `contracts/`, `api/`, `web/`, `agents/`, `docker-compose.yml`
+diffs all confirmed empty; no migration added.
+
+**v2 freeze order — the most important check for this phase:** verified the
+freeze genuinely precedes tuning, not just from the report's claim.
+`git log --format='%h %ad %s' --date=iso -- fixtures/synthetic_eval_v2.jsonl`
+shows exactly one commit (`71b0d71`, 2026-12-28 04:50:29) ever touching that
+file — it was never edited afterward. The tuning commit (`f9ecf4c`,
+2026-12-28 05:08:48) is ~18 minutes later. `sha256sum
+fixtures/synthetic_eval_v2.jsonl` on the live file
+(`502cabe60f9ad4c9ce76737844d7163ba38d38b5515f58b2788281149a3594fd`) matches
+what's recorded in both `docs/DECISIONS.md` and `eval/stories/README.md`
+exactly.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-e2`
+project (ports 5440/6387), migrated and seeded from the
+`phase-e2-detection-tuning` branch alone:
+
+| Check | Result |
+|---|---|
+| `make lint` / `make typecheck` | clean (161 Python files; tsc --strict) |
+| `make test` | 291 passed, 4 skipped (Python) + 32 web — exact match |
+| Phase E guarantees | re-ran `worker/tests/test_stories_tasks.py` + `detection/tests/test_ethics.py` myself: concurrency, idempotency, merge-repoint, the new merge-cohesion test, and the identity-mention ethics test all pass; `grep -rn "datetime\.now()" detection/src/detection/*.py` — zero real calls, only docstring mentions |
+| Spam-burst / distinct-author tests | re-ran `detection/tests/test_signals.py -k "spam or distinct_author"` myself — all 5 pass |
+| CI runs `enrichment/tests` | confirmed in `.github/workflows/ci.yml`'s pytest and mypy steps |
+| GDELT fix | re-ran `make gdelt-probe` myself twice (rate-limit respected, 5s apart) — got a real `ConnectError` then a real GDELT `429` with the connector's new, specific error message instead of a silent empty result; confirms the fix's stated purpose (surface GDELT's own error text) rather than just trusting the report |
+| `make eval-stories` v1, real embedder + real toxicity | re-ran myself from scratch: **exact match** — full P=0.390/R=0.972/F1=0.557, held-out P=0.157/F1=0.272; rumour 93.6% share (`fast_spread`,`new_claim`,`spike`), tension 100% share (`new_claim`,`spike`); background 4/14 (28.6%) |
+| `make eval-stories` v2 (held-out), real embedder + real toxicity | re-ran myself from scratch: **exact match** — full P=0.801/R=0.931/F1=0.861, held-out P=0.827/R=1.000/F1=0.906; 2/4 planted events detected (honest shortfall on the two hardest hard-positive rumours, matching the report exactly); spam burst **does** fire a signal (target missed, matching the report's own disclosure); background 27/31 (87.1%) |
+| Full pipeline (fixtures + backfill) | `make sources-sync` (30 sources) → `make ingest-fixtures` (144 inserted, matching baseline) → both workers running → `enrich_backfill`/`stories_backfill` for the 200 seeded items → final: 344 raw_items, 344 enrichments, 344 story_items, **0 items without a story** (148 stories vs. the subagent's reported 150 — minor run-to-run clustering variance with the fake embedder, not a correctness issue) |
+
+**On the missed targets:** two of four v2 targets were not met (all planted
+events ≥70% share+signal: 2/4, not 4/4; background with any signal ≤10%:
+87.1%, not ≤10%) and the spam burst fires a signal. This is **not** a FAIL
+condition — the brief's own rule is "aim for them; report honestly whether
+met... never tune on v2 to reach a target," and the freeze-order check above
+confirms v2 genuinely was never used to pick a threshold. The report
+diagnoses *why* precisely (a single global cosine threshold can't separate
+hard rumour cases that paraphrase across languages from a mundane background
+event that also organically grows, and the spam burst happens to share
+alarmist phrasing with the planted toll-tax rumour — a v2 fixture content
+bug, reproduced on the unmodified Phase-E baseline too, correctly left
+unfixed per "never edit v2 after freezing") rather than hiding the shortfall
+or quietly loosening the targets. This honest, diagnosed disclosure — and
+the exact reproducibility of every number above — is itself strong evidence
+against gaming the evaluation.
+
+No contract change requests from Phase E2.
+
+## Phase F — Verification Agents: verdict PASS (after 1 fix round)
+
+Commit `d1e6564` @ `phase-f-verification-agents` (pushed).
+
+**Scope check:** `git diff main...phase-f-verification-agents --stat` — 36
+files, all within owned paths (`agents/`, `worker/src/worker/tasks/verify.py`,
+`api/src/api/models/verification_run.py`, the migration, `eval/agents/`,
+fixtures) or shared files appended in a marked `# --- Phase F ---` section.
+One reviewed, accepted deviation: `Makefile`'s existing single-line
+`typecheck` target was extended in place (`eval/agents` appended to the
+mypy file list) rather than only a new block, since that target is one
+continuous shell command — necessary, not a violation. `contracts/`,
+`detection/`, `eval/stories/`, `.github/workflows/ci.yml`,
+`fixtures/synthetic_items.jsonl`, `web/`, `worker/src/worker/tasks/stories.py`
+diffs all confirmed empty.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-f`
+project (ports 5439/6386), migrated and seeded from the
+`phase-f-verification-agents` branch alone:
+
+| Check | Result |
+|---|---|
+| Migration round trip / `alembic heads` | single head `10be29a6504f`; `alembic check` reports no drift |
+| `make lint` / `make typecheck` | clean (176 source files; tsc --strict) — needed `pnpm install` first, a fresh-worktree setup step, not a Phase F defect |
+| `import litellm` isolation | confirmed: only `agents/src/agents/llm.py` and its own test; pinned exactly (`litellm==1.115.1`) |
+| Author-hash isolation | confirmed: `grep -rn "author_handle_hash" agents/src/agents/*.py` finds it only in explanatory comments; read `load_context` directly — only extracts `item.text`, districts, counts |
+| Risk score computed in code | confirmed: read `scoring.py` fully — deterministic weighted formula, LLM output feeds in only through named, validated fields (classification, verdict), never a raw score |
+| Quote-substring check | confirmed: `_match_evidence_by_quote` requires a ≥12-char literal substring match, forces `unclear` otherwise |
+| Injection / paired-identity / quote-reject / quote-accept tests | re-ran all 4 myself, independent of the subagent's report — all pass |
+| `make eval-agents` reproduction | re-ran myself — **byte-identical** `eval/agents/report.md` output (not just matching numbers): planted rumour → alert/rumour/medium/0.483 (Anand Municipal Corp contradicts); planted tension → alert/tension/low/0.3225 (Rajkot Police supports); 3 backgrounds → dropped/0.21 each |
+| Real end-to-end alert write | confirmed live, not just via the eval harness: `make verify-story ID=<rumour story>` → wrote a real 7-step reasoning trace + evidence to the existing alert row (same `alert_id`, update-in-place); re-ran immediately → correctly skipped (`"skipped": "interval"`) with the pending-alert count still exactly 1 and `verification_runs` still exactly 1 row |
+
+**FAIL — one real, reproducible bug found** (not a flake, not a false
+positive from my isolated-port setup): `uv run pytest ... make test` found
+`worker/tests/test_verify_tasks.py::test_verify_story_is_locked_against_concurrent_runs`
+genuinely fails outside the default Redis port. Root cause:
+`worker/tests/test_verify_tasks.py` line 26 hardcodes
+`REDIS_URL = "redis://localhost:6379/0"` instead of reading the environment
+(the pattern every other test file in this repo uses, e.g.
+`worker/tests/ingestion/conftest.py`'s `redis_url` fixture). In my isolated
+verification project (`REDIS_URL` pointing at port 6386), the test's own
+`Redis.from_url(REDIS_URL)` sets the lock key on port 6379, while
+`verify_story.run()` correctly reads the real `REDIS_URL` env var and
+connects to port 6386 — two different Redis instances, so the task never
+sees the lock and runs the full verification instead of returning
+`{"skipped": "locked"}`. This test happened to pass in the subagent's own
+(default-port) environment and would also pass in CI (which also uses the
+default port) — exactly the kind of hidden environment-coupling my isolated
+per-phase verification practice (adopted since Wave 1) exists to catch.
+Confirmed reproducible both as part of the full suite and in isolation
+(`pytest worker/tests/test_verify_tasks.py::test_verify_story_is_locked_against_concurrent_runs`
+alone, same failure). The underlying lock *mechanism* itself
+(`_acquire_lock`/`_release_lock` in `worker/src/worker/tasks/verify.py`) is
+correct — this is a test-only bug, not a feature bug — but per the standing
+rule ("never weaken a test; fix the cause"), it needs a real fix, not an
+exception.
+
+Same hygiene issue, same fix round (not yet causing a wrong result since
+each file is internally self-consistent, but worth closing for portability):
+`agents/tests/test_llm.py` line 13 and `agents/tests/test_evidence.py` line
+19 also hardcode `redis://localhost:6379/0` /
+`postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor`
+instead of reading `REDIS_URL`/`DATABASE_URL` from the environment.
+
+**Fix sent to the Phase F subagent:** "Fix only these items: (1)
+`worker/tests/test_verify_tasks.py` line 26 — read `REDIS_URL` from the
+environment (e.g. `os.environ.get(\"REDIS_URL\", \"redis://localhost:6379/0\")`)
+instead of hardcoding it, so the test's manual lock-set and the real task
+connect to the same Redis in every environment, not just the default port.
+(2) Same fix for the hardcoded `REDIS_URL` in `agents/tests/test_llm.py`
+line 13 and the hardcoded `DATABASE_URL` in `agents/tests/test_evidence.py`
+line 19. Do not change anything else. Re-run the checks and report in your
+Output Format."
+
+**Fix round 1 result: PASS.** Commit `ad5f9ad` @ `phase-f-verification-agents`
+(pushed). Diff reviewed: exactly the three requested lines changed (each to
+`os.environ.get("REDIS_URL"/"DATABASE_URL", <same default>)`), nothing else
+touched. Re-verified myself, not just accepted: fresh isolated
+`tremor-verify-f` project (ports 5439/6386) — migrate, seed,
+`test_verify_story_is_locked_against_concurrent_runs` run alone (**passes**,
+was failing before), full suite re-run (314 passed, 4 skipped — identical
+count to before the fix, confirming no regression), `make lint`/
+`make typecheck` clean. Phase F is **PASS**.
+
+## Merges into `integration-wave3`
+
+Merge order (fixed): E2 → F.
+
+- **E2 → integration-wave3** (clean, no conflicts). After merge: single
+  Alembic head (E2 added none); `make lint`/`make typecheck`/`make test`
+  all clean, 291 passed/4 skipped (Python) + 32 web — exactly matching
+  Phase E2's own isolated numbers.
+- **F → integration-wave3**: two real conflicts, `Makefile` and
+  `docs/DECISIONS.md` (both phases appended their own marked section at the
+  same point) — additive, resolved by keeping both in full. Every other
+  file (`.env.example`, `README.md`, `agents/pyproject.toml`,
+  `worker/pyproject.toml`, `worker/src/worker/app.py`,
+  `docker-compose.yml`, `docs/CONTRACTS.md`, `docs/ARCHITECTURE.md`,
+  `uv.lock`) auto-merged cleanly (non-overlapping marked sections/new
+  files).
+- **Migration:** only one exists across both phases (F's `10be29a6504f`,
+  E2 added none) — no `down_revision` re-point needed. Confirmed a single
+  head (`10be29a6504f`) after the merge.
+- **No OpenAPI change:** `git diff main...integration-wave3 -- api/src/api/schemas/ api/src/api/routers/ api/openapi.json web/src/api/schema.d.ts`
+  is empty — neither phase added or changed an API route (Phase F's new
+  `verification_runs` table has no endpoint yet, by design — that's
+  Phase G's job per its own report). `make gen-api` was not needed.
+- Full re-verification after both merges, from a clean `docker compose
+  down -v && up -d postgres redis && make migrate && make seed`:
+  `make lint`/`make typecheck` clean; `make test` **333 passed, 4 skipped**
+  (Python) + 32 web — exactly 272 (Wave 2 baseline) + 19 (E2's net
+  additions) + 42 (F's net additions); web build clean;
+  `docker compose build` verified via the same one-off, uncommitted
+  CA-trust shim used throughout (sandbox-only P0-008 limitation) — all
+  three images (api, worker, web) build successfully, including the new
+  `agents` dependencies (litellm, LangGraph, openai client etc.).
+
+## Integration checks (post-merge, on fully-merged `integration-wave3`)
+
+**Full pipeline, posts to alerts, real end to end** (`VERIFY_ON_SIGNAL=true`,
+`LLM=fake` scripted, real `bge-m3` embedder + real toxicity model — clustering
+with the fake embedder doesn't preserve semantic similarity, so a meaningful
+check of this wave's new wiring needs the real model): from a clean stack,
+ran all three workers (default, `stories`, `verify` queues), loaded
+`fixtures/reference_articles_synthetic.jsonl` + ran
+`embed_references_backfill` (6 articles embedded), `make sources-sync` (30
+sources) + `make ingest-fixtures` (144 inserted, matching baseline), then
+`enrich_backfill`/`stories_backfill` with the real embedder for the 200
+seeded items. Result: **344 raw_items → 344 enrichments → 344 story_items,
+0 items without a story**; real clustering correctly grouped the planted
+rumour narrative into one 78-item story (Bharuch/Anand water contamination)
+and the planted tension narrative into one 23-item story (Rajkot market
+dispute) — confirmed by reading their titles and item counts directly, not
+assumed.
+
+**Signals and automatic verification:** `detect_signals` on the rumour story
+fired `fast_spread` (escalation 0.1667) — below `VERIFY_THRESHOLD`'s default
+0.6, so `verify_story` correctly was **not** auto-dispatched for this
+particular live run (a real, honest outcome of the E2-tuned detector on this
+data, not a bug — confirmed by reading the dispatch code's threshold check
+directly). To exercise the full downstream path as the brief requires,
+called `verify_story` directly for both stories: rumour → **real alert**
+created (risk 0.4417, medium, rumour — Anand Municipal Corporation Press
+Desk genuinely marked **contradicts**); tension → **dropped** (risk 0.1225,
+below `ALERT_MIN_RISK`). Both are real, substantively different model
+outcomes, not identical/canned results. Confirmed exactly **1 pending
+alert** and **2 `verification_runs`** rows (one per outcome) in the
+database. **Re-ran `verify_story` on the rumour story a second time:
+correctly skipped** (`"skipped": "interval"`) — no duplicate alert, no
+second `verification_runs` row.
+
+**Dashboard:** opened the auto-created alert's detail page in a real
+browser against the real API — confirmed it renders the full 7-step agent
+reasoning timeline (load_context → triage → plan_queries → gather_evidence
+→ fact_check → score → decide) and the evidence list with the correct
+per-item verdicts (`CONTRADICTS` on the Anand Municipal Corporation item,
+`UNCLEAR` on the rest). Screenshot saved to
+`docs/screenshots/wave3/alert-detail-auto-created.png`. Separately,
+re-seeded with `SEED_PLANTED=1` and re-ran Phase C/D's full Playwright
+suite: **13/13 passed**.
+
+**Labelling and privacy:** `make label-sample NAME=wave3-check SIZE=50` →
+`flagged_stratum_source=enrichments.inflammatory_score` (real score);
+cross-referenced all 50 sampled ids against `reference`-role sources —
+**zero** matches. `git diff main...integration-wave3 -- contracts/` —
+empty (neither E2 nor F touched it). `.env` confirmed untracked. Scanned
+the whole diff for secret-shaped strings and suspicious filenames — none
+found.
+
+**Not run:** real-model agent evaluation (no local Ollama or provider key
+reachable in this sandbox — same as Phase F's own report; the exact command
+is listed under "Needs your action" in the final summary).

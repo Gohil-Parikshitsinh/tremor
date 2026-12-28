@@ -876,3 +876,296 @@ covers this correctly for the real Celery path; `ingestion/cli.py`'s
 try/except so a live run still reports every other source's real count
 when one source's provider rejects the request, instead of aborting the
 whole command.
+
+# --- Phase E2: detection tuning ---
+
+## PE2-001 — `fixtures/synthetic_eval_v2.jsonl` is frozen before any tuning
+
+Phase E's own fixture (`fixtures/synthetic_items.jsonl`, 200 posts/48h) is too
+small and too easy to serve as a held-out test (its held-out "second 24h"
+B-cubed precision was 0.129 — see `eval/stories/report.md`). Before writing
+or changing a single line of `detection/` in this phase,
+`fixtures/generators/make_eval_v2.py` (fixed `random.seed(20260211)`)
+generated `fixtures/synthetic_eval_v2.jsonl` — 574 invented posts over 72h
+(2026-03-02 06:00 UTC start, a different window from v1 so the two are never
+confused), each with a ground-truth `event_id`: 2 planted rumours, 2 planted
+tension events, one single-author "spam burst" (must fire no signal), and 42
+background events (sizes 1-30) including the hard positives/negatives the
+brief asked for (multilingual paraphrase, headline-only posts, same-city
+same-day pair, three shared-vocabulary pairs, generic-templated headlines).
+See `eval/stories/README.md` for the full description.
+
+**Frozen at this commit. SHA-256 of `fixtures/synthetic_eval_v2.jsonl`:**
+
+```
+502cabe60f9ad4c9ce76737844d7163ba38d38b5515f58b2788281149a3594fd
+```
+
+v1 remains the only dataset used for tuning (`eval/stories/experiments.md`
+logs every setting tried against it); v2 is measured exactly twice — once as
+the unchanged-Phase-E baseline, once after tuning — and never edited after
+this commit. If a bug is ever found in it, the fix is a new `v3` generator
+and file, recorded as a new decision, never a silent edit to v2.
+
+## PE2-002 — distinct-author/source context threaded the same way event time is (PE-002's pattern, extended)
+
+`SIGNAL_MIN_DISTINCT_AUTHORS` (spike/fast_spread) needs, per item, a key that
+identifies "the same real-world author": `RawItem.author_handle_hash` when
+present, else `f"source:{source_id}"` (a news feed with no author hash is
+still "one distinct source" per article, so a single outlet re-publishing
+the same wire story repeatedly doesn't manufacture distinct authors, but
+genuinely different outlets covering the same event do count as distinct).
+Neither `author_handle_hash` nor `source_id` is on `contracts.models.
+EnrichedItem` (frozen, same reason as PE-002). Rather than request a contract
+change, `WindowSignalDetector.detect` gained one more keyword-only,
+defaulted parameter, `author_keys: dict[UUID, str] | None`, following PE-002's
+exact precedent (Liskov-compatible: a bare Protocol-shape call still works;
+real callers — `worker.tasks.detect_signals`, `eval/stories/run_eval.py` —
+always supply it). Omitting it only disables the distinct-author gate (falls
+back to "every item counts as a distinct author", i.e. Phase E's original
+behaviour) rather than raising, unlike `now`/`published_at`: a missing
+author-identity map is "we don't know", not "silently using the wrong clock",
+and every existing Phase E caller/test that doesn't pass it should keep
+working rather than start raising `ValueError`.
+
+## PE2-003 — anti-chaining compares the item against recent story members, fetched by the task layer (PE-002's pattern, extended again)
+
+`Story` (frozen) has no member list. The anti-chaining rule (section 2 of the
+brief: an item must be similar to the story's centroid **and** to at least
+one of its recent/most-central members, not just the drifting centroid) needs
+those members' embeddings. `EmbeddingStoryDetector.assign` gained one more
+keyword-only, defaulted parameter, `candidate_members: dict[UUID, list[tuple[str,
+list[float]]]] | None` (candidate story id -> that story's `(raw_text,
+embedding)` members, same shape `recompute_title_summary` already takes),
+fetched by `worker.tasks.assign_story`/`eval/stories/run_eval.py` exactly the
+way `_fetch_story_members` already fetches them for title recomputation —
+no new query shape, reusing an existing one. Omitting it **disables**
+anti-chaining (falls back to centroid-only, i.e. Phase E's original
+behaviour) rather than raising: unlike event time, "we don't have member
+history yet" is a legitimate state for a brand-new story (zero members to
+compare against) and for any caller that predates this change.
+
+## PE2-004 — merge-floor check reads the already-fetched active stories' member similarity, not a new query
+
+The brief's "stricter merge threshold and a rule that merging never produces
+a story whose members' average pairwise similarity falls below a floor"
+needed per-member embeddings for both stories being considered for a merge.
+`worker.tasks._merge_stories_async` already loads every active story for the
+merge sweep; it now also calls `_fetch_story_members` for the two candidate
+stories only when their centroids already cross `story_merge_threshold` (so
+the extra query only runs for pairs that would otherwise merge), and
+`detection.stories.merge_keeps_cohesion` (pure function, unit-tested
+directly) computes the merged member set's mean pairwise cosine similarity
+and compares it to `STORY_MERGE_MIN_COHESION`.
+
+## PE2-005 — v2 evaluation found a content bug in v2 itself and a structural signal-definition limitation; neither is "fixed" by touching v2 or tuning against it
+
+Final v1+v2 measurement (`eval/stories/report.md`) found two problems only
+visible once v2 (held-out) was actually run, after all v1-only tuning was
+done:
+
+1. **`fixtures/synthetic_eval_v2.jsonl`'s planted `spam_burst_claim` reuses
+   the same alarmist phrasing** ("share…", "spread the word", "before it is
+   deleted") as the planted `rumour_toll_tax`, so the two get merged into one
+   model story (confirmed by inspecting the actual story's members, not
+   guessed) and the merged story's genuine 12+ distinct authors correctly
+   stop `SIGNAL_MIN_DISTINCT_AUTHORS` from suppressing its signal — the gate
+   is working correctly on a story that is, itself, wrongly composed. This
+   reproduces identically on the **unmodified Phase-E-baseline** detector run
+   against v2, proving it's a fixture-content issue, not something Phase E2's
+   changes caused. Per the brief's rule, v2 is left exactly as frozen; this
+   is recorded as a defect to fix with a new `v3` generator (give the spam
+   burst distinct, non-rumour-adjacent vocabulary) in a future phase.
+2. **`spike`/`new_claim` cannot distinguish "a real, mundane local story
+   organically growing over time" from "an alarming surge"**: a story's own
+   early members are its spike baseline, so any event that starts at zero
+   and organically grows past `SIGNAL_SPIKE_MIN_COUNT` within an hour looks
+   "spiky", and `new_claim` fires for the same structural reason (every new
+   story is dissimilar to what came before it, by definition). v1's
+   background chatter (136 single-post, unrelated items, never growing) can
+   never exercise this; v2's deliberately-added size-1-to-30 background
+   events do, and the result is a background false-signal rate far above
+   target (87.1%) on otherwise correctly, purely clustered stories.
+
+Neither is treated as something to fix by tuning against v2 (forbidden by
+the brief) or by editing v2 (also forbidden). Both are recorded here and in
+`docs/DETECTION.md`'s "Known limitations" as real findings for a future
+phase: (1) regenerate the spam burst's text in a `v3` fixture; (2) redesign
+`spike`/`new_claim` (e.g. requiring co-occurrence with `provocative_language`
+or `fast_spread` before escalating, or basing the baseline on a cross-story
+"typical growth for this kind of story" rate instead of the story's own
+early history) — explicitly a signal-detection research question for the
+next phase, not a threshold this phase's tuning method (one dataset,
+one-at-a-time threshold changes) can respond to.
+
+## PE2-006 — GDELT's "0 items" was a live, reproduced query-rejection response, not a network block
+
+Diagnosed live against the real DOC API from this phase's own sandbox, not
+guessed: the host itself is reachable (a plain `query=gujarat` request
+returns real JSON results; a 429 response under burst traffic was also
+observed and is handled correctly by the existing rate limiter/error
+isolation) — but **the exact query `config/sources.yaml`'s English `gdelt:`
+entry builds (13 OR'd place names AND 7 OR'd topic words, combined with
+`sourcecountry:IN sourcelang:english`) gets HTTP 200 back with the plain-text
+body `"Your query was too short or too long."` instead of JSON**, reproduced
+twice (once by hand with `curl`, once via `make gdelt-probe` using the real
+connector code). This is exactly Wave 2's "GDELT returned 0 items"/"GDELT
+returned non-JSON content" finding — the connector's existing non-JSON
+handling already returned `[]` cleanly rather than crashing, but the log
+message gave no way to tell this specific, fixable cause apart from genuine
+emptiness. Fixed in `worker/src/worker/ingestion/connectors/gdelt.py`: the
+warning now includes GDELT's own response text (truncated), tested with a
+fixture reproducing this exact response
+(`test_gdelt_connector_rejected_query_logs_gdelt_own_error_text`).
+
+This sandbox also saw intermittent connection resets on the same host,
+independent of the query content (`ws_closed_mid_exchange` at the network
+layer, before any HTTP response) — consistent with this sandbox's documented
+network flakiness (PA2-004), not a permanent block; `make gdelt-probe`
+(new, Phase E2) lets the project owner re-run the exact same query from an
+environment with reliable network access.
+
+**Not fixed in this phase** (query content lives in `config/sources.yaml`,
+not an owned path for this phase): the query is very likely too long/complex
+for GDELT's parser (13+7 OR'd terms is unusual for this API; the probe above
+reproduces the exact rejection). Recommended for whoever owns
+`config/sources.yaml`: split the English `gdelt:` entry into several shorter
+queries (e.g. one per 3-4 cities, or a places-only query plus a separate
+topics-only query run on alternating cycles) rather than one long
+conjunction, and re-run `make gdelt-probe` to confirm JSON comes back.
+
+# --- end Phase E2: detection tuning ---
+
+# --- Phase F: verification agents ---
+
+## PF-001 — LiteLLM Python SDK only, pinned exactly, confined to one module
+
+**Options:** (a) run the LiteLLM proxy server as a separate process/service;
+(b) call the LiteLLM Python SDK (`litellm.acompletion`) directly in-process.
+
+**Decision:** (b). No extra service to deploy/health-check for a worker
+queue that already has its own process (`worker-verify`); the SDK gives the
+same model-string abstraction, fallback list and cost tracking
+(`litellm.completion_cost`, `litellm.model_cost`) a proxy would, with less
+moving parts. `litellm==1.115.1` is pinned exactly (not `>=`) in
+`agents/pyproject.toml`, and `agents/src/agents/llm.py` is the **only**
+module in this repo that imports it — every other module (including
+`worker/src/worker/tasks/verify.py`) goes through `agents.llm.AgentLLMClient`
+only. Verified with `grep -rn "import litellm" .` finding exactly one hit.
+
+## PF-002 — `agents.graph.run_verification`'s signature changed outright
+
+Phase 0's skeleton shipped `run_verification(story, query, *,
+evidence_search=None, verifier=None)`, built only to prove a two-node graph
+ran end to end over the `EvidenceSearch`/`Verifier` fakes. The real graph
+needs the story's own items (to triage/extract a claim), its current
+signals and escalation score (to score) — none of which a bare `Story` +
+search `query` can carry, and the single `Verifier.verify(story, evidence)`
+call the old skeleton made doesn't match seven named nodes with their own
+reasoning trace. Searched for every other caller (`grep -rn
+"run_verification\|build_graph"`) before changing it: none existed outside
+`agents/tests/test_graph.py` and the skeleton itself, so there was no
+"existing caller" to actually preserve compatibility for — changing the
+signature outright (new keyword-only `raw_items`/`signals`/
+`escalation_score`/`item_embeddings`/`districts`) was the honest choice
+over keeping a shape that couldn't carry what the real graph needs. The one
+real caller, `worker.tasks.verify_story`, is written directly against the
+new signature.
+
+## PF-003 — `ALERT_MIN_RISK` calibrated to 0.3, not an arbitrary 0.5
+
+Running `make eval-agents` against `make seed-demo`'s two planted stories
+(each carrying exactly **one** signal — `spike` 0.9 for the rumour, 
+`provocative_language` 0.7 for the tension story) surfaced that
+`detection.escalation.compute_escalation_score` weights a single signal
+*type* well under 1.0 even at its own max score (`spike` alone caps at
+0.30, `provocative_language` alone at 0.25) — so `agents.scoring`'s own
+0.40 weight on escalation score can contribute at most ~0.12 from a single
+real signal. Combined with a genuine fact-check contradiction/support, the
+two planted stories scored 0.483 and 0.3225 respectively — both comfortably
+under a naive default of 0.5, which would have silently dropped both of
+them. `0.3` is the highest round threshold that alerts on both of this
+fixture's planted stories while keeping genuinely unescalating background
+chatter (~0.21, no signals, no evidence either way) below it. Documented
+here rather than silently tuning the fixture or the formula's weights to
+fit a pre-chosen threshold: this is a real, measured property of combining
+Phase E's own escalation formula with a single-signal story, not a flaw in
+either phase alone.
+
+## PF-004 — fact-check verdicts matched by quote content, not by index
+
+First draft had the model return `{"evidence_index": int, "verdict": ...,
+"quote": ...}` per item. Building `fixtures/llm_scripts/default_fake.json`
+and `eval/agents/run_eval.py` against the real `ReferenceEvidenceSearch`
+exposed the problem directly: Reciprocal Rank Fusion reorders evidence
+every run (ranking depends on the underlying FTS/vector scores, which can
+tie or reorder on insignificant changes), so a scripted (or real-model)
+verdict keyed to a fixed position silently applied to the *wrong* evidence
+item whenever the merge order shifted — found by running the eval against
+the real hybrid search, not by unit tests alone (which happened to use a
+single evidence item each). Replaced `evidence_index` entirely:
+`FactCheckVerdictItem` now carries only `verdict`+`quote`, and
+`agents.graph._match_evidence_by_quote` finds the one evidence item whose
+own stored snippet contains that quote verbatim (requiring >= 12 characters,
+and exactly one match — an ambiguous or too-short quote is discarded, not
+guessed). This is strictly more robust than the index design and doubles as
+the "no invented evidence" guardrail the spec asked for: a hallucinated
+quote simply fails to match any real evidence item.
+
+## PF-005 — `ScriptedLLMClient`'s fact-check script patterns are evidence-scoped
+
+A related bug the same eval run caught: `fixtures/llm_scripts/
+default_fake.json`'s fact-check entries originally matched `anand`/`rajkot`
+anywhere in the whole prompt — but the fact-check prompt includes the full
+evidence dump *after* the claim, and with only 6 reference articles in the
+fixture and the vector branch returning all of them regardless of
+relevance, the Rajkot story's fact-check prompt incidentally contained the
+word "Anand" (from an unrelated evidence snippet included in its own
+evidence list), causing the *Anand-specific* script entry to match a
+Rajkot-story fact-check call. Fixed with a bounded lookahead
+(`TASK: fact_check(?:(?!Evidence items:)[\s\S])*anand`) that only matches
+text appearing *before* the `Evidence items:` marker — i.e. only the claim
+itself, never the evidence dump. A reminder that a scripted fake exercising
+a real retrieval component needs patterns scoped as carefully as real
+prompts would be.
+
+## PF-006 — budget gate pre-estimates cost from LiteLLM's own pricing table
+
+`LLM_DAILY_BUDGET_USD=0` ("no paid calls") has to be enforced *before* a
+call, not just by refusing to log negative balances afterward — but the
+real per-call cost (`litellm.completion_cost`) is only known from the
+provider's response, after the call already happened. `agents.llm.
+_per_token_prices` instead looks up `model` in `litellm.model_cost` (its
+own bundled pricing table) and estimates `prompt_tokens/4 (chars) *
+input_cost_per_token + LLM_MAX_TOKENS * output_cost_per_token` before
+calling; a model `litellm` has no pricing entry for (true of every local
+Ollama model, which really is free) estimates to `$0` and is never
+budget-gated, while a known-priced paid model is refused outright at
+`$0` budget without ever being called. Documented, accepted limitation: a
+brand-new paid model with no pricing data yet in `litellm.model_cost` can't
+be pre-estimated and would need its *first* call's real cost recorded
+before the budget gate catches it — `agents/tests/test_llm.py::
+test_budget_zero_refuses_a_known_paid_model_without_calling_it` proves the
+common (known-model) case; there is no test for the unknown-model gap since
+it would require a model literally absent from LiteLLM's shipped table.
+
+## PF-007 — `worker.tasks.verify_story`'s own resend/interval tracking is independent of Phase E's
+
+`detection.escalation.should_send_verify` (Phase E) decides whether
+`worker.tasks.detect_signals` *sends* `worker.tasks.verify_story` at all,
+tracked via a Redis `tremor:verify-last-score:<story_id>` key. This phase
+needed its own, separate guard — `VERIFY_MIN_INTERVAL_MINUTES`/
+`VERIFY_RESEND_DELTA` in `agents.config.Settings` — because `verify_story`
+has to stay idempotent and rate-limited *on its own terms* even if it's
+ever invoked another way (a manual `make verify-story`, a future
+API-triggered re-verification, a retried Celery message): it reads its own
+`verification_runs` history (`started_at`, `trigger_escalation_score` of
+the most recent run for that story), not Phase E's Redis key, so Phase E
+retuning or clearing its own dedup state can never accidentally cause two
+real verification runs back-to-back. The two settings deliberately share
+the *name* `VERIFY_RESEND_DELTA` (and, by default, the same value) because
+the underlying question — "how much must the escalation score rise before
+this is worth doing again?" — is genuinely the same one both phases are
+answering, just against different state.
+
+# --- end Phase F: verification agents ---

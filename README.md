@@ -54,16 +54,30 @@ Bluesky author feeds, and fact-checker/official-source reference feeds.
 Reddit's API is closed to new apps and YouTube's Data API needs billing the
 owner doesn't have set up (see `docs/INGESTION.md`'s status note), so this
 target is what actually collects real content today. Reference feeds are
-evidence for the future verification agents, not detection input — they go
-to `reference_articles`, never `raw_items`.
+evidence for the verification agents (Phase F), not detection input — they
+go to `reference_articles`, never `raw_items`.
 <!-- end Phase A2: free sources -->
+
+<!-- Phase F: verification agents -->
+Once a story's escalation score crosses `VERIFY_THRESHOLD`
+(`VERIFY_ON_SIGNAL=true`), `worker.tasks.verify_story` runs the real
+LangGraph verification agents (`agents/`) and creates/updates a `pending`
+alert with full reasoning and evidence, or drops the story with a recorded
+reason — see `docs/AGENTS.md`. Defaults to `LLM=fake` (a deterministic
+scripted stand-in, always used in tests/CI); set `LLM=real` plus
+`LLM_PROVIDER_MODEL` (a local Ollama model by default, free) for a real run.
+`make eval-agents` runs the agents against synthetic fixtures (planted
+rumour/tension stories, invented fact-checks) and writes
+`eval/agents/report.md`. `make verify-story ID=<story-uuid>` runs one story
+synchronously, for manual testing.
+<!-- end Phase F: verification agents -->
 
 ## Layout
 
 ```
 api/         FastAPI app — routers, SQLAlchemy models, Alembic migrations
 worker/      Celery app; registers the Phase B enrichment tasks
-agents/      LangGraph verification skeleton
+agents/      Phase F: real LangGraph verification agents (LiteLLM-backed LLMClient, hybrid reference-article EvidenceSearch, the full verification graph)
 contracts/   Shared Pydantic models, Protocol interfaces, deterministic fakes
 enrichment/  Phase B: real Enricher, Geocoder, Embedder and scoring (own package — heavy ML deps stay out of api/worker's own dependency set)
 web/         React + Vite dashboard skeleton
@@ -97,6 +111,9 @@ detection work, every threshold and why.
   covered, known gaps, how to switch models
 - `docs/DETECTION.md` — Phase E: how story clustering and signal detection
   work, every threshold and why, concurrency/idempotency, known limits
+- `docs/AGENTS.md` — Phase F: the verification graph diagram, every node
+  and prompt version, the score formula, safety rules, cost controls, how
+  to switch models
 
 ## Data
 

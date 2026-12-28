@@ -13,6 +13,8 @@ import uuid
 from datetime import datetime
 
 import sqlalchemy as sa
+from contracts.models import EMBEDDING_DIM
+from pgvector.sqlalchemy import Vector
 from sqlalchemy.orm import Mapped, mapped_column
 
 from api.db.base import Base
@@ -35,6 +37,15 @@ class ReferenceArticle(Base):
             ),
             postgresql_using="gin",
         ),
+        # --- Phase F: verification agents ---
+        sa.Index(
+            "ix_reference_articles_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        # --- end Phase F ---
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
@@ -53,3 +64,11 @@ class ReferenceArticle(Base):
     )
     content_hash: Mapped[str] = mapped_column(sa.String(64), nullable=False, unique=True)
     claims: Mapped[list[str]] = mapped_column(sa.ARRAY(sa.Text), nullable=False, default=list)
+    # --- Phase F: verification agents ---
+    # Backfilled asynchronously by worker.tasks.embed_references_backfill
+    # (Phase B's embedder); null until then. Used by agents.evidence
+    # .ReferenceEvidenceSearch for the vector side of its hybrid search
+    # (cross-language matching: claims in Hindi/Gujarati against English
+    # fact-checks). See docs/AGENTS.md.
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
+    # --- end Phase F ---
