@@ -789,6 +789,80 @@ brief warned about, so fetched with `git fetch origin main:refs/remotes/origin/m
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave3` |
 |---|---|---|---|---|---|
 | E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | — | — | — |
-| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | — | — | — |
+| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **FAIL** | 1 | not yet |
 
 Merge order (fixed): E2 → F.
+
+## Phase F — Verification Agents: verdict FAIL, round 1
+
+Commit `d1e6564` @ `phase-f-verification-agents` (pushed).
+
+**Scope check:** `git diff main...phase-f-verification-agents --stat` — 36
+files, all within owned paths (`agents/`, `worker/src/worker/tasks/verify.py`,
+`api/src/api/models/verification_run.py`, the migration, `eval/agents/`,
+fixtures) or shared files appended in a marked `# --- Phase F ---` section.
+One reviewed, accepted deviation: `Makefile`'s existing single-line
+`typecheck` target was extended in place (`eval/agents` appended to the
+mypy file list) rather than only a new block, since that target is one
+continuous shell command — necessary, not a violation. `contracts/`,
+`detection/`, `eval/stories/`, `.github/workflows/ci.yml`,
+`fixtures/synthetic_items.jsonl`, `web/`, `worker/src/worker/tasks/stories.py`
+diffs all confirmed empty.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-f`
+project (ports 5439/6386), migrated and seeded from the
+`phase-f-verification-agents` branch alone:
+
+| Check | Result |
+|---|---|
+| Migration round trip / `alembic heads` | single head `10be29a6504f`; `alembic check` reports no drift |
+| `make lint` / `make typecheck` | clean (176 source files; tsc --strict) — needed `pnpm install` first, a fresh-worktree setup step, not a Phase F defect |
+| `import litellm` isolation | confirmed: only `agents/src/agents/llm.py` and its own test; pinned exactly (`litellm==1.115.1`) |
+| Author-hash isolation | confirmed: `grep -rn "author_handle_hash" agents/src/agents/*.py` finds it only in explanatory comments; read `load_context` directly — only extracts `item.text`, districts, counts |
+| Risk score computed in code | confirmed: read `scoring.py` fully — deterministic weighted formula, LLM output feeds in only through named, validated fields (classification, verdict), never a raw score |
+| Quote-substring check | confirmed: `_match_evidence_by_quote` requires a ≥12-char literal substring match, forces `unclear` otherwise |
+| Injection / paired-identity / quote-reject / quote-accept tests | re-ran all 4 myself, independent of the subagent's report — all pass |
+| `make eval-agents` reproduction | re-ran myself — **byte-identical** `eval/agents/report.md` output (not just matching numbers): planted rumour → alert/rumour/medium/0.483 (Anand Municipal Corp contradicts); planted tension → alert/tension/low/0.3225 (Rajkot Police supports); 3 backgrounds → dropped/0.21 each |
+| Real end-to-end alert write | confirmed live, not just via the eval harness: `make verify-story ID=<rumour story>` → wrote a real 7-step reasoning trace + evidence to the existing alert row (same `alert_id`, update-in-place); re-ran immediately → correctly skipped (`"skipped": "interval"`) with the pending-alert count still exactly 1 and `verification_runs` still exactly 1 row |
+
+**FAIL — one real, reproducible bug found** (not a flake, not a false
+positive from my isolated-port setup): `uv run pytest ... make test` found
+`worker/tests/test_verify_tasks.py::test_verify_story_is_locked_against_concurrent_runs`
+genuinely fails outside the default Redis port. Root cause:
+`worker/tests/test_verify_tasks.py` line 26 hardcodes
+`REDIS_URL = "redis://localhost:6379/0"` instead of reading the environment
+(the pattern every other test file in this repo uses, e.g.
+`worker/tests/ingestion/conftest.py`'s `redis_url` fixture). In my isolated
+verification project (`REDIS_URL` pointing at port 6386), the test's own
+`Redis.from_url(REDIS_URL)` sets the lock key on port 6379, while
+`verify_story.run()` correctly reads the real `REDIS_URL` env var and
+connects to port 6386 — two different Redis instances, so the task never
+sees the lock and runs the full verification instead of returning
+`{"skipped": "locked"}`. This test happened to pass in the subagent's own
+(default-port) environment and would also pass in CI (which also uses the
+default port) — exactly the kind of hidden environment-coupling my isolated
+per-phase verification practice (adopted since Wave 1) exists to catch.
+Confirmed reproducible both as part of the full suite and in isolation
+(`pytest worker/tests/test_verify_tasks.py::test_verify_story_is_locked_against_concurrent_runs`
+alone, same failure). The underlying lock *mechanism* itself
+(`_acquire_lock`/`_release_lock` in `worker/src/worker/tasks/verify.py`) is
+correct — this is a test-only bug, not a feature bug — but per the standing
+rule ("never weaken a test; fix the cause"), it needs a real fix, not an
+exception.
+
+Same hygiene issue, same fix round (not yet causing a wrong result since
+each file is internally self-consistent, but worth closing for portability):
+`agents/tests/test_llm.py` line 13 and `agents/tests/test_evidence.py` line
+19 also hardcode `redis://localhost:6379/0` /
+`postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor`
+instead of reading `REDIS_URL`/`DATABASE_URL` from the environment.
+
+**Fix sent to the Phase F subagent:** "Fix only these items: (1)
+`worker/tests/test_verify_tasks.py` line 26 — read `REDIS_URL` from the
+environment (e.g. `os.environ.get(\"REDIS_URL\", \"redis://localhost:6379/0\")`)
+instead of hardcoding it, so the test's manual lock-set and the real task
+connect to the same Redis in every environment, not just the default port.
+(2) Same fix for the hardcoded `REDIS_URL` in `agents/tests/test_llm.py`
+line 13 and the hardcoded `DATABASE_URL` in `agents/tests/test_evidence.py`
+line 19. Do not change anything else. Re-run the checks and report in your
+Output Format."
