@@ -788,8 +788,8 @@ brief warned about, so fetched with `git fetch origin main:refs/remotes/origin/m
 
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave3` |
 |---|---|---|---|---|---|
-| E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | **PASS** | 0 | not yet |
-| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **PASS** | 1 | not yet |
+| E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | **PASS** | 0 | **yes** (`c1fc478`) |
+| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **PASS** | 1 | **yes** (`139fe95`, final merge) |
 
 Merge order (fixed): E2 → F.
 
