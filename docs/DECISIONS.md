@@ -998,4 +998,40 @@ early history) — explicitly a signal-detection research question for the
 next phase, not a threshold this phase's tuning method (one dataset,
 one-at-a-time threshold changes) can respond to.
 
+## PE2-006 — GDELT's "0 items" was a live, reproduced query-rejection response, not a network block
+
+Diagnosed live against the real DOC API from this phase's own sandbox, not
+guessed: the host itself is reachable (a plain `query=gujarat` request
+returns real JSON results; a 429 response under burst traffic was also
+observed and is handled correctly by the existing rate limiter/error
+isolation) — but **the exact query `config/sources.yaml`'s English `gdelt:`
+entry builds (13 OR'd place names AND 7 OR'd topic words, combined with
+`sourcecountry:IN sourcelang:english`) gets HTTP 200 back with the plain-text
+body `"Your query was too short or too long."` instead of JSON**, reproduced
+twice (once by hand with `curl`, once via `make gdelt-probe` using the real
+connector code). This is exactly Wave 2's "GDELT returned 0 items"/"GDELT
+returned non-JSON content" finding — the connector's existing non-JSON
+handling already returned `[]` cleanly rather than crashing, but the log
+message gave no way to tell this specific, fixable cause apart from genuine
+emptiness. Fixed in `worker/src/worker/ingestion/connectors/gdelt.py`: the
+warning now includes GDELT's own response text (truncated), tested with a
+fixture reproducing this exact response
+(`test_gdelt_connector_rejected_query_logs_gdelt_own_error_text`).
+
+This sandbox also saw intermittent connection resets on the same host,
+independent of the query content (`ws_closed_mid_exchange` at the network
+layer, before any HTTP response) — consistent with this sandbox's documented
+network flakiness (PA2-004), not a permanent block; `make gdelt-probe`
+(new, Phase E2) lets the project owner re-run the exact same query from an
+environment with reliable network access.
+
+**Not fixed in this phase** (query content lives in `config/sources.yaml`,
+not an owned path for this phase): the query is very likely too long/complex
+for GDELT's parser (13+7 OR'd terms is unusual for this API; the probe above
+reproduces the exact rejection). Recommended for whoever owns
+`config/sources.yaml`: split the English `gdelt:` entry into several shorter
+queries (e.g. one per 3-4 cities, or a places-only query plus a separate
+topics-only query run on alternating cycles) rather than one long
+conjunction, and re-run `make gdelt-probe` to confirm JSON comes back.
+
 # --- end Phase E2: detection tuning ---

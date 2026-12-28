@@ -153,7 +153,19 @@ class GdeltConnector:
             try:
                 payload = response.json()
             except ValueError:
-                logger.warning("gdelt returned non-JSON content for query %r", self._query)
+                # GDELT answers a malformed/rejected query with HTTP 200 and a
+                # *plain-text* body (e.g. "Your query was too short or too
+                # long.") rather than an error status or JSON — confirmed
+                # live against the real DOC API (docs/DECISIONS.md PA2-0xx
+                # GDELT entry). Logging the body itself (truncated) is the
+                # difference between "0 items, nothing happening" and "this
+                # specific query is rejected and needs fixing" — the latter
+                # was previously indistinguishable from genuine emptiness.
+                logger.warning(
+                    "gdelt returned non-JSON content for query %r: %s",
+                    self._query,
+                    response.text[:200],
+                )
                 return []
 
         articles = payload.get("articles") or []
@@ -180,3 +192,84 @@ class GdeltConnector:
                 dropped,
             )
         return items
+
+
+# --- `make gdelt-probe`: one logged, rate-limit-respecting live query ---
+#
+# Diagnosis (docs/DECISIONS.md, Phase E2 carry-over fix): live against the
+# real DOC API from this project's own CI/dev sandbox, the host itself is
+# reachable (confirmed: a plain `query=gujarat` request returns real
+# results), but **the exact query `config/sources.yaml`'s `gdelt:` (English)
+# entry builds returns HTTP 200 with the plain-text body "Your query was too
+# short or too long." instead of JSON** — this connector's existing non-JSON
+# handling (above) already logs this (now including GDELT's own error text,
+# this phase's fix) and returns `[]`, so Wave 2's "GDELT returned 0 items"
+# was this exact response, correctly not crashing but silently
+# indistinguishable from genuine emptiness until this log change. The
+# sandbox used for this diagnosis also saw intermittent connection resets on
+# the *same* host independent of the query (`ws_closed_mid_exchange` at the
+# network layer, not a GDELT response) — consistent with this sandbox's
+# documented network flakiness (PA2-004), not a permanent block. This probe
+# lets the project owner re-run the exact same query from an environment
+# with reliable network access and see GDELT's own response directly.
+#
+# The query itself (`config/sources.yaml`, not this file's owned path) looks
+# like the likely cause: 13 OR'd place names AND 7 OR'd topic words is a long,
+# complex boolean expression, and GDELT's query parser is known (from this
+# probe and third-party reports) to reject overly long/complex queries with
+# exactly this message. Recommended follow-up for whoever owns
+# `config/sources.yaml`: split it into several shorter queries (e.g. one per
+# 3-4 cities, or a places-only query plus a separate topics-only query) rather
+# than one long conjunction.
+
+
+async def _probe_once(gdelt_language: str = "en") -> None:
+    import yaml
+
+    from worker.config import get_settings as get_worker_settings
+    from worker.ingestion.config import REPO_ROOT, get_ingestion_settings
+
+    settings = get_ingestion_settings()
+    worker_settings = get_worker_settings()
+    sources_yaml = yaml.safe_load((REPO_ROOT / "config" / "sources.yaml").read_text())
+    entries = sources_yaml.get("gdelt", [])
+    entry = next((e for e in entries if e.get("gdelt_language") == gdelt_language), entries[0])
+    query, language = entry["query"], entry["gdelt_language"]
+
+    limiter = RedisRateLimiter(
+        redis_url=worker_settings.redis_url,
+        key="tremor:ratelimit:gdelt-probe",
+        min_interval_seconds=settings.gdelt_min_interval_seconds,
+    )
+    connector = GdeltConnector(
+        source_id=UUID(int=0),
+        salt=settings.require_author_hash_salt(),
+        query=query,
+        gdelt_language=language,
+        limiter=limiter,
+        user_agent=f"tremor-ingestion-probe/0.1 (+{settings.ingestion_contact_url})",
+    )
+    print(f"gdelt-probe: query={query!r} language={language!r}")
+    print(f"gdelt-probe: full query sent = {connector._full_query()!r}")
+    since = datetime.now(UTC).replace(microsecond=0)
+    from datetime import timedelta
+
+    try:
+        items = await connector.fetch(since - timedelta(days=7))
+    except httpx.HTTPError as exc:
+        print(
+            f"gdelt-probe: request failed ({exc.__class__.__name__}: {exc}) — "
+            "this can be transient network flakiness; wait a few seconds and retry "
+            "(`make gdelt-probe`), or try again from an environment with reliable "
+            "network access to api.gdeltproject.org."
+        )
+        return
+    print(f"gdelt-probe: fetched {len(items)} item(s) (see logs above for any warning)")
+
+
+if __name__ == "__main__":
+    import asyncio
+    import sys
+
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(_probe_once(sys.argv[1] if len(sys.argv) > 1 else "en"))

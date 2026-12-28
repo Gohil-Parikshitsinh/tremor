@@ -116,6 +116,32 @@ async def test_gdelt_connector_non_json_response_returns_empty(test_salt: str) -
     assert items == []
 
 
+async def test_gdelt_connector_rejected_query_logs_gdelt_own_error_text(
+    test_salt: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reproduces a real, live response from the GDELT DOC API for an
+    over-long/rejected query (confirmed directly against the live endpoint,
+    see docs/DECISIONS.md): HTTP 200, plain-text body, not JSON. Must not
+    crash (same contract as any non-JSON response), and — the actual fix —
+    must log GDELT's own error text, not just "non-JSON content", so this is
+    distinguishable in logs from genuine emptiness."""
+    connector = GdeltConnector(
+        source_id=uuid4(),
+        salt=test_salt,
+        query="Gujarat",
+        gdelt_language="en",
+        limiter=_NoWaitLimiter(),  # type: ignore[arg-type]
+        user_agent="tremor-ingestion-tests/0.1 (+https://example.test/contact)",
+        transport=_transport(
+            httpx.Response(200, text="Your query was too short or too long.")
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        items = await connector.fetch(datetime(2020, 1, 1, tzinfo=UTC))
+    assert items == []
+    assert "Your query was too short or too long." in caplog.text
+
+
 async def test_gdelt_connector_rate_limited_response_raises_cleanly(test_salt: str) -> None:
     connector = GdeltConnector(
         source_id=uuid4(),
