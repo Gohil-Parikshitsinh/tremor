@@ -907,4 +907,55 @@ the unchanged-Phase-E baseline, once after tuning — and never edited after
 this commit. If a bug is ever found in it, the fix is a new `v3` generator
 and file, recorded as a new decision, never a silent edit to v2.
 
+## PE2-002 — distinct-author/source context threaded the same way event time is (PE-002's pattern, extended)
+
+`SIGNAL_MIN_DISTINCT_AUTHORS` (spike/fast_spread) needs, per item, a key that
+identifies "the same real-world author": `RawItem.author_handle_hash` when
+present, else `f"source:{source_id}"` (a news feed with no author hash is
+still "one distinct source" per article, so a single outlet re-publishing
+the same wire story repeatedly doesn't manufacture distinct authors, but
+genuinely different outlets covering the same event do count as distinct).
+Neither `author_handle_hash` nor `source_id` is on `contracts.models.
+EnrichedItem` (frozen, same reason as PE-002). Rather than request a contract
+change, `WindowSignalDetector.detect` gained one more keyword-only,
+defaulted parameter, `author_keys: dict[UUID, str] | None`, following PE-002's
+exact precedent (Liskov-compatible: a bare Protocol-shape call still works;
+real callers — `worker.tasks.detect_signals`, `eval/stories/run_eval.py` —
+always supply it). Omitting it only disables the distinct-author gate (falls
+back to "every item counts as a distinct author", i.e. Phase E's original
+behaviour) rather than raising, unlike `now`/`published_at`: a missing
+author-identity map is "we don't know", not "silently using the wrong clock",
+and every existing Phase E caller/test that doesn't pass it should keep
+working rather than start raising `ValueError`.
+
+## PE2-003 — anti-chaining compares the item against recent story members, fetched by the task layer (PE-002's pattern, extended again)
+
+`Story` (frozen) has no member list. The anti-chaining rule (section 2 of the
+brief: an item must be similar to the story's centroid **and** to at least
+one of its recent/most-central members, not just the drifting centroid) needs
+those members' embeddings. `EmbeddingStoryDetector.assign` gained one more
+keyword-only, defaulted parameter, `candidate_members: dict[UUID, list[tuple[str,
+list[float]]]] | None` (candidate story id -> that story's `(raw_text,
+embedding)` members, same shape `recompute_title_summary` already takes),
+fetched by `worker.tasks.assign_story`/`eval/stories/run_eval.py` exactly the
+way `_fetch_story_members` already fetches them for title recomputation —
+no new query shape, reusing an existing one. Omitting it **disables**
+anti-chaining (falls back to centroid-only, i.e. Phase E's original
+behaviour) rather than raising: unlike event time, "we don't have member
+history yet" is a legitimate state for a brand-new story (zero members to
+compare against) and for any caller that predates this change.
+
+## PE2-004 — merge-floor check reads the already-fetched active stories' member similarity, not a new query
+
+The brief's "stricter merge threshold and a rule that merging never produces
+a story whose members' average pairwise similarity falls below a floor"
+needed per-member embeddings for both stories being considered for a merge.
+`worker.tasks._merge_stories_async` already loads every active story for the
+merge sweep; it now also calls `_fetch_story_members` for the two candidate
+stories only when their centroids already cross `story_merge_threshold` (so
+the extra query only runs for pairs that would otherwise merge), and
+`detection.stories.merge_keeps_cohesion` (pure function, unit-tested
+directly) computes the merged member set's mean pairwise cosine similarity
+and compares it to `STORY_MERGE_MIN_COHESION`.
+
 # --- end Phase E2: detection tuning ---

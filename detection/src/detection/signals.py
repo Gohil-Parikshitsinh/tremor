@@ -42,6 +42,7 @@ class WindowSignalDetector:
         now: datetime | None = None,
         district_baseline_rate: float | None = None,
         older_stories: list[Story] | None = None,
+        author_keys: dict[UUID, str] | None = None,
     ) -> list[Signal]:
         if published_at is None or now is None:
             raise ValueError(
@@ -49,16 +50,37 @@ class WindowSignalDetector:
                 "(event time) in real use; only a bare Protocol-shape call "
                 "may omit them, and will raise."
             )
+        # Phase E2 (docs/DECISIONS.md, "Reduce false signals"): a story below
+        # the minimum size gets no signal at all, whatever its per-item
+        # numbers look like. Checked against the actual member list passed
+        # in, not a possibly-stale Story.item_count.
+        if len(items) < self.settings.signal_min_story_items:
+            return []
+
+        # Global distinct-author gate (docs/DECISIONS.md PE2-002): a story
+        # whose every item traces back to one real author/source gets *no*
+        # signal of any type, not just no spike/fast_spread — one voice
+        # repeating itself isn't organic corroboration, however inflammatory
+        # its wording. `_spike`/`_fast_spread` additionally re-check this
+        # over just their own (narrower) time window, in case a story's
+        # overall authorship is diverse but its latest burst isn't.
+        overall_distinct_authors = self._distinct_author_count(items, author_keys)
+        if (
+            overall_distinct_authors is not None
+            and overall_distinct_authors < self.settings.signal_min_distinct_authors
+        ):
+            return []
+
         item_ids = {i.item_id for i in items}
         times = {iid: t for iid, t in published_at.items() if iid in item_ids}
 
         signals: list[Signal] = []
 
-        spike = self._spike(story, items, times, now, district_baseline_rate)
+        spike = self._spike(story, items, times, now, district_baseline_rate, author_keys)
         if spike is not None:
             signals.append(spike)
 
-        spread = self._fast_spread(story, items, times)
+        spread = self._fast_spread(story, items, times, author_keys)
         if spread is not None:
             signals.append(spread)
 
@@ -72,6 +94,17 @@ class WindowSignalDetector:
 
         return signals
 
+    def _distinct_author_count(
+        self, items: list[EnrichedItem], author_keys: dict[UUID, str] | None
+    ) -> int | None:
+        """None means "unknown" (caller didn't supply author_keys): the
+        distinct-author gate is skipped entirely in that case, not treated
+        as zero/failing — see docs/DECISIONS.md PE2-002."""
+        if author_keys is None:
+            return None
+        keys = {author_keys[i.item_id] for i in items if i.item_id in author_keys}
+        return len(keys)
+
     # --- spike ---
     def _spike(
         self,
@@ -80,12 +113,17 @@ class WindowSignalDetector:
         times: dict[UUID, datetime],
         now: datetime,
         district_baseline_rate: float | None,
+        author_keys: dict[UUID, str] | None = None,
     ) -> Signal | None:
         s = self.settings
         window_start = now - timedelta(minutes=s.signal_window_minutes)
         window_items = [i for i in items if times.get(i.item_id, now) > window_start]
         window_count = len(window_items)
         if window_count < s.signal_spike_min_count:
+            return None
+
+        distinct_authors = self._distinct_author_count(window_items, author_keys)
+        if distinct_authors is not None and distinct_authors < s.signal_min_distinct_authors:
             return None
 
         earlier_items = [i for i in items if times.get(i.item_id, now) <= window_start]
@@ -123,6 +161,8 @@ class WindowSignalDetector:
                 ) else None,
                 "ratio": None if ratio == float("inf") else round(ratio, 3),
                 "used_district_baseline": not earlier_items and district_baseline_rate is not None,
+                "distinct_authors": distinct_authors,
+                "min_distinct_authors_required": s.signal_min_distinct_authors,
             },
         )
 
@@ -132,14 +172,17 @@ class WindowSignalDetector:
         story: Story,
         items: list[EnrichedItem],
         times: dict[UUID, datetime],
+        author_keys: dict[UUID, str] | None = None,
     ) -> Signal | None:
         s = self.settings
         window_end = story.first_seen + timedelta(hours=s.spread_window_hours)
         first_seen_by_district: dict[str, datetime] = {}
+        in_window_items: list[EnrichedItem] = []
         for item in items:
             t = times.get(item.item_id)
             if t is None or t > window_end:
                 continue
+            in_window_items.append(item)
             for place in item.places:
                 if place.district is None:
                     continue
@@ -149,6 +192,10 @@ class WindowSignalDetector:
 
         distinct_districts = len(first_seen_by_district)
         if distinct_districts < s.spread_min_districts:
+            return None
+
+        distinct_authors = self._distinct_author_count(in_window_items, author_keys)
+        if distinct_authors is not None and distinct_authors < s.signal_min_distinct_authors:
             return None
 
         ordered_districts = sorted(first_seen_by_district.items(), key=lambda kv: kv[1])
@@ -169,6 +216,8 @@ class WindowSignalDetector:
                 "districts_in_order": [d for d, _ in ordered_districts],
                 "elapsed_hours": round(elapsed_hours, 3),
                 "growth_rate_districts_per_hour": round(growth_rate, 3),
+                "distinct_authors": distinct_authors,
+                "min_distinct_authors_required": s.signal_min_distinct_authors,
             },
         )
 

@@ -461,7 +461,11 @@ _VENDOR_EN = [
 
 def gen_same_city_pair(builder: PostBuilder, rng: random.Random) -> None:
     day_start = START + timedelta(hours=26)
-    for event_id, bank in (("bg_metro_ahmedabad", _METRO_EN), ("bg_vendor_eviction_ahmedabad", _VENDOR_EN)):
+    pairs = (
+        ("bg_metro_ahmedabad", _METRO_EN),
+        ("bg_vendor_eviction_ahmedabad", _VENDOR_EN),
+    )
+    for event_id, bank in pairs:
         times = spread_times(day_start, 10.0, 8, rng)
         for i, t in enumerate(times):
             builder.add(
@@ -565,11 +569,31 @@ def gen_shared_word_pairs(builder: PostBuilder, rng: random.Random) -> None:
 # --- Hard negative: generic templated headlines, shared phrasing, different topics/districts ---
 
 _GENERIC_TEMPLATES = [
-    ("bg_generic_library", "{d} public library extends its weekend opening hours starting this month"),
-    ("bg_generic_busroute", "{d} transport department launches a new intercity bus route this week"),
-    ("bg_generic_cricket", "{d} district cricket association announces the schedule for this season's tournament"),
-    ("bg_generic_mango", "{d} hosts its annual mango festival this weekend, farmers showcase local produce"),
-    ("bg_generic_power", "{d} electricity board schedules routine maintenance power cuts this week"),
+    (
+        "bg_generic_library",
+        "{d} public library extends its weekend opening hours starting this "
+        "month",
+    ),
+    (
+        "bg_generic_busroute",
+        "{d} transport department launches a new intercity bus route this "
+        "week",
+    ),
+    (
+        "bg_generic_cricket",
+        "{d} district cricket association announces the schedule for this "
+        "season's tournament",
+    ),
+    (
+        "bg_generic_mango",
+        "{d} hosts its annual mango festival this weekend, farmers showcase "
+        "local produce",
+    ),
+    (
+        "bg_generic_power",
+        "{d} electricity board schedules routine maintenance power cuts "
+        "this week",
+    ),
 ]
 _GENERIC_DISTRICTS = ["Junagadh", "Navsari", "Porbandar", "Patan", "Morbi"]
 
@@ -702,7 +726,12 @@ def gen_routine_filler(builder: PostBuilder, rng: random.Random) -> None:
         }
     ]
     langs = ["en", "hi", "gu", "hinglish"]
-    suffix_banks = {"en": SUFFIXES_EN, "hi": SUFFIXES_HI, "gu": SUFFIXES_GU, "hinglish": SUFFIXES_HINGLISH}
+    suffix_banks = {
+        "en": SUFFIXES_EN,
+        "hi": SUFFIXES_HI,
+        "gu": SUFFIXES_GU,
+        "hinglish": SUFFIXES_HINGLISH,
+    }
     for idx, size in enumerate(_ROUTINE_SIZES):
         topic_key, bank = _ROUTINE_TOPICS[idx % len(_ROUTINE_TOPICS)]
         district = districts_pool[idx % len(districts_pool)]

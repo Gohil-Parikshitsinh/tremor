@@ -42,7 +42,7 @@ from detection._math import cosine_similarity
 from detection.config import Settings, get_settings
 from detection.escalation import compute_escalation_score, should_send_verify
 from detection.signals import WindowSignalDetector
-from detection.stories import EmbeddingStoryDetector, recompute_title_summary
+from detection.stories import EmbeddingStoryDetector, merge_keeps_cohesion, recompute_title_summary
 from enrichment.db import create_scoped_sessionmaker
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -290,6 +290,27 @@ async def _fetch_story_enriched_items(
     return items, published_at
 
 
+async def _fetch_author_keys(
+    session: AsyncSession, story_id: UUID
+) -> dict[UUID, str]:
+    """Per-item distinct-author identity (docs/DECISIONS.md PE2-002):
+    `author_handle_hash` when present, else `source:{source_id}` (a news
+    feed with no author hash still counts as one distinct "author" per
+    outlet, not one per article)."""
+    result = await session.execute(
+        text(
+            "SELECT r.id AS item_id, r.author_handle_hash, r.source_id "
+            "FROM story_items si JOIN raw_items r ON r.id = si.item_id "
+            "WHERE si.story_id = :story_id"
+        ),
+        {"story_id": story_id},
+    )
+    keys: dict[UUID, str] = {}
+    for row in result.mappings().all():
+        keys[row["item_id"]] = row["author_handle_hash"] or f"source:{row['source_id']}"
+    return keys
+
+
 async def _fetch_district_baseline_rate(
     session: AsyncSession, district: str | None, now: datetime
 ) -> float | None:
@@ -418,9 +439,20 @@ async def _assign_story_async(item_id: str) -> dict[str, Any] | None:
             candidates = await _fetch_candidate_stories(
                 session, enriched.embedding, raw_item.published_at, settings
             )
+            # Anti-chaining (docs/DECISIONS.md PE2-003) needs each candidate's
+            # existing members; reuses the same query title recomputation
+            # already does, just for every candidate instead of one story.
+            candidate_members = {
+                candidate.id: await _fetch_story_members(session, candidate.id)
+                for candidate in candidates
+            }
             detector = EmbeddingStoryDetector(settings)
             assigned = await detector.assign(
-                enriched, candidates, raw_item=raw_item, now=raw_item.published_at
+                enriched,
+                candidates,
+                raw_item=raw_item,
+                now=raw_item.published_at,
+                candidate_members=candidate_members,
             )
             is_new = not any(c.id == assigned.id for c in candidates)
 
@@ -482,6 +514,7 @@ async def _detect_signals_async(story_id: str) -> dict[str, Any] | None:
             older_stories = await _fetch_older_stories(
                 session, story.first_seen, settings.new_claim_lookback_days
             )
+            author_keys = await _fetch_author_keys(session, parsed_id)
 
             detector = WindowSignalDetector(settings)
             signals = await detector.detect(
@@ -491,6 +524,7 @@ async def _detect_signals_async(story_id: str) -> dict[str, Any] | None:
                 now=now,
                 district_baseline_rate=district_baseline_rate,
                 older_stories=older_stories,
+                author_keys=author_keys,
             )
             await _upsert_signals(session, signals)
             await session.commit()
@@ -606,6 +640,19 @@ async def _merge_stories_async() -> dict[str, Any]:
                     if b.id in merged_ids:
                         continue
                     if cosine_similarity(a.centroid, b.centroid) >= settings.story_merge_threshold:
+                        # Phase E2 (docs/DECISIONS.md PE2-004): centroid
+                        # closeness alone isn't enough — don't merge if the
+                        # combined members' own mean pairwise similarity
+                        # would fall below the cohesion floor. Only fetches
+                        # members for pairs that already cleared the
+                        # centroid-similarity gate above.
+                        a_members = await _fetch_story_members(session, a.id)
+                        b_members = await _fetch_story_members(session, b.id)
+                        cohesive = merge_keeps_cohesion(
+                            [e for _t, e in a_members], [e for _t, e in b_members], settings
+                        )
+                        if not cohesive:
+                            continue
                         older, newer = (a, b) if a.first_seen <= b.first_seen else (b, a)
                         await _merge_one(session, keep=older, drop=newer)
                         merged_ids.add(newer.id)

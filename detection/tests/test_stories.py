@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from contracts._util import deterministic_embedding
-from contracts.models import EnrichedItem, Place, Story
+from contracts.models import EnrichedItem, Place, RawItem, Story
 from detection.config import Settings
-from detection.stories import EmbeddingStoryDetector, recompute_title_summary
+from detection.stories import EmbeddingStoryDetector, merge_keeps_cohesion, recompute_title_summary
 
 T0 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
 
@@ -182,6 +182,171 @@ async def test_event_time_first_seen_last_seen_track_published_at_not_wallclock(
     result = await detector.assign(earlier_event, [existing], now=T0.replace(hour=1))
     assert result.first_seen == T0.replace(hour=1)
     assert result.last_seen == T0.replace(hour=5)
+
+
+def _raw_item(text: str) -> RawItem:
+    return RawItem(
+        id=uuid4(),
+        source_id=uuid4(),
+        external_id="x",
+        text=text,
+        language="en",
+        published_at=T0,
+        collected_at=T0,
+        content_hash=f"hash-{text}",
+    )
+
+
+# --- Phase E2: time decay ---
+
+
+async def test_time_decay_requires_closer_match_for_a_long_quiet_story() -> None:
+    text = "the exact same story text"
+    quiet_since = T0
+    now = T0 + timedelta(hours=24)  # exactly one half-life below
+    settings = Settings(
+        story_join_threshold=0.9, story_time_decay_half_life_hours=24.0, story_district_boost=0.0
+    )
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story(text, item_count=1, first_seen=quiet_since, last_seen=quiet_since)
+    # Identical text -> raw cosine similarity 1.0, but after one half-life of
+    # quiet the decayed score (~0.5) falls below the 0.9 floor.
+    result = await detector.assign(_item(text), [existing], now=now)
+    assert result.id != existing.id  # starts a new story instead of joining
+
+
+async def test_time_decay_disabled_when_half_life_is_zero() -> None:
+    text = "the exact same story text"
+    settings = Settings(
+        story_join_threshold=0.9, story_time_decay_half_life_hours=0, story_district_boost=0.0
+    )
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story(text, item_count=1, first_seen=T0, last_seen=T0)
+    result = await detector.assign(_item(text), [existing], now=T0 + timedelta(hours=100))
+    assert result.id == existing.id  # no decay -> still an exact match, still joins
+
+
+# --- Phase E2: short-text join threshold ---
+
+
+async def test_short_text_uses_its_own_lower_threshold() -> None:
+    headline = "Ahmedabad flyover opens"  # well under story_short_text_max_chars
+    other_headline = "New Ahmedabad flyover now open to traffic"
+    raw_similarity = _cosine(
+        deterministic_embedding(headline), deterministic_embedding(other_headline)
+    )
+    settings = Settings(
+        story_join_threshold=raw_similarity + 0.05,  # would reject at the long-text floor
+        story_join_threshold_short_text=raw_similarity - 0.05,  # not at the short-text floor
+        story_short_text_max_chars=80,
+        story_time_decay_half_life_hours=0,
+        story_district_boost=0.0,
+    )
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story(headline, item_count=1)
+    result = await detector.assign(
+        _item(other_headline), [existing], now=T0, raw_item=_raw_item(other_headline)
+    )
+    assert result.id == existing.id
+
+
+async def test_long_text_is_unaffected_by_the_short_text_threshold() -> None:
+    long_text = "a very long paraphrase of an item " * 5
+    other_text = "something unrelated but still long " * 5
+    raw_similarity = _cosine(
+        deterministic_embedding(long_text), deterministic_embedding(other_text)
+    )
+    settings = Settings(
+        story_join_threshold=raw_similarity + 0.05,  # the (higher) long-text floor applies
+        story_join_threshold_short_text=raw_similarity - 0.05,  # would join if mistakenly used
+        story_short_text_max_chars=10,  # long_text is well over this
+        story_time_decay_half_life_hours=0,
+        story_district_boost=0.0,
+    )
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story(other_text, item_count=1)
+    result = await detector.assign(
+        _item(long_text), [existing], now=T0, raw_item=_raw_item(long_text)
+    )
+    assert result.id != existing.id  # the (high) long-text floor applies, not the short one
+
+
+# --- Phase E2: anti-chaining ---
+
+
+async def test_anti_chain_rejects_join_when_no_member_is_close_enough() -> None:
+    """Even though the item clears the (lenient) join threshold against the
+    drifted centroid, it must also be close to at least one actual member —
+    otherwise the story is quietly drifting (over-chaining)."""
+    drifted_centroid_text = "a blended, drifted topic"
+    far_member_text = "a completely different first member of this story"
+    item_text = "a third, loosely related item"
+    settings = Settings(
+        story_join_threshold=-1.0,  # would always join on centroid alone
+        story_anti_chain_min_member_similarity=0.9,  # but members must be a near-exact match
+        story_time_decay_half_life_hours=0,
+        story_district_boost=0.0,
+    )
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story(drifted_centroid_text, item_count=1)
+    candidate_members = {existing.id: [(far_member_text, deterministic_embedding(far_member_text))]}
+    result = await detector.assign(
+        _item(item_text), [existing], now=T0, candidate_members=candidate_members
+    )
+    assert result.id != existing.id
+
+
+async def test_anti_chain_accepts_join_when_a_member_is_close_enough() -> None:
+    text = "a repeated near-identical claim"
+    settings = Settings(
+        story_join_threshold=-1.0,
+        story_anti_chain_min_member_similarity=0.99,
+        story_time_decay_half_life_hours=0,
+        story_district_boost=0.0,
+    )
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story("a drifted centroid, unrelated to the text above", item_count=1)
+    candidate_members = {existing.id: [(text, deterministic_embedding(text))]}
+    result = await detector.assign(
+        _item(text), [existing], now=T0, candidate_members=candidate_members
+    )
+    assert result.id == existing.id  # identical to a member -> passes anti-chain
+
+
+async def test_anti_chain_skipped_when_no_members_supplied() -> None:
+    """Omitting candidate_members (older callers, brand-new stories) must not
+    start raising or silently reject every join — see docs/DECISIONS.md
+    PE2-003."""
+    text = "seed text"
+    settings = Settings(story_join_threshold=-1.0, story_anti_chain_min_member_similarity=0.99)
+    detector = EmbeddingStoryDetector(settings)
+    existing = _story("unrelated", item_count=1)
+    result = await detector.assign(_item(text), [existing], now=T0)  # no candidate_members
+    assert result.id == existing.id
+
+
+# --- Phase E2: merge cohesion floor ---
+
+
+def test_merge_keeps_cohesion_true_for_tightly_clustered_members() -> None:
+    text = "the same claim, worded slightly differently each time"
+    members_a = [deterministic_embedding(text) for _ in range(3)]
+    members_b = [deterministic_embedding(text) for _ in range(3)]
+    settings = Settings(story_merge_min_cohesion=0.9)
+    assert merge_keeps_cohesion(members_a, members_b, settings) is True
+
+
+def test_merge_keeps_cohesion_false_for_unrelated_members() -> None:
+    members_a = [deterministic_embedding("completely unrelated topic one")]
+    members_b = [deterministic_embedding("an entirely different unrelated topic two")]
+    settings = Settings(story_merge_min_cohesion=0.9)
+    assert merge_keeps_cohesion(members_a, members_b, settings) is False
+
+
+def test_merge_keeps_cohesion_true_for_fewer_than_two_combined_members() -> None:
+    settings = Settings(story_merge_min_cohesion=0.99)
+    assert merge_keeps_cohesion([], [], settings) is True
+    assert merge_keeps_cohesion([deterministic_embedding("x")], [], settings) is True
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
