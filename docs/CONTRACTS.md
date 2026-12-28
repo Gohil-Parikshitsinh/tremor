@@ -197,6 +197,17 @@ and `docs/COORDINATION.md` for how Phase B's real `Enricher`/`Geocoder`/
   that for the dashboard e2e suites). Sends `worker.tasks.verify_story`
   once a story's escalation score crosses a threshold, gated by
   `VERIFY_ON_SIGNAL` (default off). See `docs/DETECTION.md`.
+- **Phase E2 (Detection tuning):** retunes Phase E's story clustering (time
+  decay, anti-chaining, district boost, merge-cohesion floor) and signal
+  gating (`SIGNAL_MIN_STORY_ITEMS`, `SIGNAL_MIN_DISTINCT_AUTHORS`) against a
+  new, frozen, held-out evaluation set (`fixtures/synthetic_eval_v2.jsonl`,
+  574 posts) built specifically to never be used for tuning — only for
+  final measurement; `fixtures/synthetic_items.jsonl` (v1) remains the
+  tuning set. No new task, queue or migration; keeps every Phase E
+  guarantee (event time, concurrency, idempotency, merge-repoint, ethics)
+  unchanged. Also fixed a CI gap (`enrichment/tests` wasn't run since Wave
+  1) and the GDELT connector (surfaces GDELT's own error text instead of a
+  silent empty result). See `docs/DETECTION.md` and `eval/stories/`.
 - **Phase F (Verification agents):** real `LLMClient`
   (`agents.llm.LiteLLMClient`, LiteLLM SDK), `EvidenceSearch`
   (`agents.evidence.ReferenceEvidenceSearch`, hybrid FTS+vector over
