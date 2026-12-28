@@ -966,3 +966,59 @@ Merge order (fixed): E2 → F.
   CA-trust shim used throughout (sandbox-only P0-008 limitation) — all
   three images (api, worker, web) build successfully, including the new
   `agents` dependencies (litellm, LangGraph, openai client etc.).
+
+## Integration checks (post-merge, on fully-merged `integration-wave3`)
+
+**Full pipeline, posts to alerts, real end to end** (`VERIFY_ON_SIGNAL=true`,
+`LLM=fake` scripted, real `bge-m3` embedder + real toxicity model — clustering
+with the fake embedder doesn't preserve semantic similarity, so a meaningful
+check of this wave's new wiring needs the real model): from a clean stack,
+ran all three workers (default, `stories`, `verify` queues), loaded
+`fixtures/reference_articles_synthetic.jsonl` + ran
+`embed_references_backfill` (6 articles embedded), `make sources-sync` (30
+sources) + `make ingest-fixtures` (144 inserted, matching baseline), then
+`enrich_backfill`/`stories_backfill` with the real embedder for the 200
+seeded items. Result: **344 raw_items → 344 enrichments → 344 story_items,
+0 items without a story**; real clustering correctly grouped the planted
+rumour narrative into one 78-item story (Bharuch/Anand water contamination)
+and the planted tension narrative into one 23-item story (Rajkot market
+dispute) — confirmed by reading their titles and item counts directly, not
+assumed.
+
+**Signals and automatic verification:** `detect_signals` on the rumour story
+fired `fast_spread` (escalation 0.1667) — below `VERIFY_THRESHOLD`'s default
+0.6, so `verify_story` correctly was **not** auto-dispatched for this
+particular live run (a real, honest outcome of the E2-tuned detector on this
+data, not a bug — confirmed by reading the dispatch code's threshold check
+directly). To exercise the full downstream path as the brief requires,
+called `verify_story` directly for both stories: rumour → **real alert**
+created (risk 0.4417, medium, rumour — Anand Municipal Corporation Press
+Desk genuinely marked **contradicts**); tension → **dropped** (risk 0.1225,
+below `ALERT_MIN_RISK`). Both are real, substantively different model
+outcomes, not identical/canned results. Confirmed exactly **1 pending
+alert** and **2 `verification_runs`** rows (one per outcome) in the
+database. **Re-ran `verify_story` on the rumour story a second time:
+correctly skipped** (`"skipped": "interval"`) — no duplicate alert, no
+second `verification_runs` row.
+
+**Dashboard:** opened the auto-created alert's detail page in a real
+browser against the real API — confirmed it renders the full 7-step agent
+reasoning timeline (load_context → triage → plan_queries → gather_evidence
+→ fact_check → score → decide) and the evidence list with the correct
+per-item verdicts (`CONTRADICTS` on the Anand Municipal Corporation item,
+`UNCLEAR` on the rest). Screenshot saved to
+`docs/screenshots/wave3/alert-detail-auto-created.png`. Separately,
+re-seeded with `SEED_PLANTED=1` and re-ran Phase C/D's full Playwright
+suite: **13/13 passed**.
+
+**Labelling and privacy:** `make label-sample NAME=wave3-check SIZE=50` →
+`flagged_stratum_source=enrichments.inflammatory_score` (real score);
+cross-referenced all 50 sampled ids against `reference`-role sources —
+**zero** matches. `git diff main...integration-wave3 -- contracts/` —
+empty (neither E2 nor F touched it). `.env` confirmed untracked. Scanned
+the whole diff for secret-shaped strings and suspicious filenames — none
+found.
+
+**Not run:** real-model agent evaluation (no local Ollama or provider key
+reachable in this sandbox — same as Phase F's own report; the exact command
+is listed under "Needs your action" in the final summary).
