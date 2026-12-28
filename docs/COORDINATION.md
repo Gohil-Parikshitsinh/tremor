@@ -788,10 +788,67 @@ brief warned about, so fetched with `git fetch origin main:refs/remotes/origin/m
 
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave3` |
 |---|---|---|---|---|---|
-| E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | — | — | — |
+| E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | **PASS** | 0 | not yet |
 | F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **PASS** | 1 | not yet |
 
 Merge order (fixed): E2 → F.
+
+## Phase E2 — Detection Tuning: verdict PASS
+
+Commit `72b3c9f` @ `phase-e2-detection-tuning` (pushed).
+
+**Scope check:** `git diff main...phase-e2-detection-tuning --stat` — 20
+files, all within owned paths (`detection/`, `eval/stories/`,
+`fixtures/synthetic_eval_v2.jsonl` + `fixtures/generators/`,
+`docs/DETECTION.md`, `.github/workflows/ci.yml`, the GDELT connector) or
+shared files appended in a marked section (`Makefile`, `docs/DECISIONS.md`
+PE2-001..006). `contracts/`, `api/`, `web/`, `agents/`, `docker-compose.yml`
+diffs all confirmed empty; no migration added.
+
+**v2 freeze order — the most important check for this phase:** verified the
+freeze genuinely precedes tuning, not just from the report's claim.
+`git log --format='%h %ad %s' --date=iso -- fixtures/synthetic_eval_v2.jsonl`
+shows exactly one commit (`71b0d71`, 2026-12-28 04:50:29) ever touching that
+file — it was never edited afterward. The tuning commit (`f9ecf4c`,
+2026-12-28 05:08:48) is ~18 minutes later. `sha256sum
+fixtures/synthetic_eval_v2.jsonl` on the live file
+(`502cabe60f9ad4c9ce76737844d7163ba38d38b5515f58b2788281149a3594fd`) matches
+what's recorded in both `docs/DECISIONS.md` and `eval/stories/README.md`
+exactly.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-e2`
+project (ports 5440/6387), migrated and seeded from the
+`phase-e2-detection-tuning` branch alone:
+
+| Check | Result |
+|---|---|
+| `make lint` / `make typecheck` | clean (161 Python files; tsc --strict) |
+| `make test` | 291 passed, 4 skipped (Python) + 32 web — exact match |
+| Phase E guarantees | re-ran `worker/tests/test_stories_tasks.py` + `detection/tests/test_ethics.py` myself: concurrency, idempotency, merge-repoint, the new merge-cohesion test, and the identity-mention ethics test all pass; `grep -rn "datetime\.now()" detection/src/detection/*.py` — zero real calls, only docstring mentions |
+| Spam-burst / distinct-author tests | re-ran `detection/tests/test_signals.py -k "spam or distinct_author"` myself — all 5 pass |
+| CI runs `enrichment/tests` | confirmed in `.github/workflows/ci.yml`'s pytest and mypy steps |
+| GDELT fix | re-ran `make gdelt-probe` myself twice (rate-limit respected, 5s apart) — got a real `ConnectError` then a real GDELT `429` with the connector's new, specific error message instead of a silent empty result; confirms the fix's stated purpose (surface GDELT's own error text) rather than just trusting the report |
+| `make eval-stories` v1, real embedder + real toxicity | re-ran myself from scratch: **exact match** — full P=0.390/R=0.972/F1=0.557, held-out P=0.157/F1=0.272; rumour 93.6% share (`fast_spread`,`new_claim`,`spike`), tension 100% share (`new_claim`,`spike`); background 4/14 (28.6%) |
+| `make eval-stories` v2 (held-out), real embedder + real toxicity | re-ran myself from scratch: **exact match** — full P=0.801/R=0.931/F1=0.861, held-out P=0.827/R=1.000/F1=0.906; 2/4 planted events detected (honest shortfall on the two hardest hard-positive rumours, matching the report exactly); spam burst **does** fire a signal (target missed, matching the report's own disclosure); background 27/31 (87.1%) |
+| Full pipeline (fixtures + backfill) | `make sources-sync` (30 sources) → `make ingest-fixtures` (144 inserted, matching baseline) → both workers running → `enrich_backfill`/`stories_backfill` for the 200 seeded items → final: 344 raw_items, 344 enrichments, 344 story_items, **0 items without a story** (148 stories vs. the subagent's reported 150 — minor run-to-run clustering variance with the fake embedder, not a correctness issue) |
+
+**On the missed targets:** two of four v2 targets were not met (all planted
+events ≥70% share+signal: 2/4, not 4/4; background with any signal ≤10%:
+87.1%, not ≤10%) and the spam burst fires a signal. This is **not** a FAIL
+condition — the brief's own rule is "aim for them; report honestly whether
+met... never tune on v2 to reach a target," and the freeze-order check above
+confirms v2 genuinely was never used to pick a threshold. The report
+diagnoses *why* precisely (a single global cosine threshold can't separate
+hard rumour cases that paraphrase across languages from a mundane background
+event that also organically grows, and the spam burst happens to share
+alarmist phrasing with the planted toll-tax rumour — a v2 fixture content
+bug, reproduced on the unmodified Phase-E baseline too, correctly left
+unfixed per "never edit v2 after freezing") rather than hiding the shortfall
+or quietly loosening the targets. This honest, diagnosed disclosure — and
+the exact reproducibility of every number above — is itself strong evidence
+against gaming the evaluation.
+
+No contract change requests from Phase E2.
 
 ## Phase F — Verification Agents: verdict PASS (after 1 fix round)
 
