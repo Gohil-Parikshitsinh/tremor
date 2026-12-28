@@ -753,3 +753,42 @@ else. `.env` confirmed untracked (`git ls-files` has no `.env` entry); no
 API key, app password or session string found committed anywhere in the
 diff; `.env.example`'s new `BLUESKY_APP_PASSWORD`/etc. entries are empty
 templates, as required.
+
+---
+
+# Wave 3 coordination
+
+Tracks two parallel phase subagents (E2 Detection Tuning, F Verification
+Agents), run from `prompts/phase-e2-detection-tuning.md` and
+`prompts/phase-f-verification-agents.md`, each in its own branch and git
+worktree, created from `main` (Wave 2 merged, commit `155bcc0`; Wave 3
+prompt docs added on top at `7c65c9d`). Integration branch for this wave:
+`integration-wave3` (Wave 1's `integration` and Wave 2's `integration-wave2`
+are both already merged into `main` and stale). This file is updated by the
+Wave 3 main agent as each phase progresses; it is not a phase-owned file.
+
+## Preflight
+
+Verified on `main` (commit `7c65c9d`, after a forced `git fetch` — a prior
+wave's stale local `main` ref was exactly the kind of staleness this wave's
+brief warned about, so fetched with `git fetch origin main:refs/remotes/origin/main --force` and checked out `origin/main` directly rather than trusting a plain `git fetch`):
+
+| Check | Result |
+|---|---|
+| `make lint` | clean (ruff + oxlint) |
+| `make typecheck` | clean (mypy, 161 files; tsc --strict) |
+| `docker compose down -v && up -d postgres redis` → `make migrate && make seed` | clean; single Alembic head `1b51caa0b1be`; gazetteer 53, sources 7, raw_items 200, no planted stories (default `make seed` behavior since Phase E) |
+| `make test` | 272 passed, 4 skipped (Python) + 32 passed (web) |
+| `docker compose build` (api, worker, web) | verified via the same one-off, uncommitted CA-trust shim used in every prior wave (sandbox-only P0-008 TLS-interception limitation) — all three images built successfully; shim files and test images deleted immediately after, never committed |
+| disk space | 31 GB free at start (above the 20 GB threshold), pruned stale build cache proactively anyway (10.45 GB reclaimed) before starting heavy Wave 3 work, given Wave 2's disk-full incident |
+
+`main` is not broken. Proceeding.
+
+## Status
+
+| Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave3` |
+|---|---|---|---|---|---|
+| E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | — | — | — |
+| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | — | — | — |
+
+Merge order (fixed): E2 → F.
