@@ -4,6 +4,7 @@ uses: insert fixture rows directly, run the real code, clean up afterwards."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -16,7 +17,10 @@ from contracts.fakes import FakeEmbedder
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-DATABASE_URL = "postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor"
+# Same env var (same default) every Settings class in this repo reads.
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL", "postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor"
+)
 
 
 @pytest.fixture

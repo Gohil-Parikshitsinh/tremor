@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import date
 
@@ -10,7 +11,8 @@ from agents.config import Settings
 from agents.llm import LiteLLMClient, LLMAllModelsFailed, LLMBudgetExceeded, ScriptedLLMClient
 from redis.asyncio import Redis
 
-REDIS_URL = "redis://localhost:6379/0"
+# Same env var (same default) every Settings class in this repo reads.
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 
 
 def _settings(**overrides: object) -> Settings:

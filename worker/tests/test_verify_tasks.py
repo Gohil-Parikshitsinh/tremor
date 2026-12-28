@@ -8,6 +8,7 @@ clean up afterwards.
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -23,7 +24,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from worker.tasks import verify as verify_tasks
 from worker.tasks.verify import embed_references_backfill, verify_story
 
-REDIS_URL = "redis://localhost:6379/0"
+# Same REDIS_URL env var (same default as worker.config.Settings/agents.config
+# .Settings) every real task reads here uses — not an independent default, so
+# this test's own lock-manipulation calls always target the same Redis the
+# task under test actually connects to. See worker/tests/ingestion/conftest.py
+# ::redis_url for the same pattern.
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 
 
 @pytest.fixture
