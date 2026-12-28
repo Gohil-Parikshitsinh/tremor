@@ -789,11 +789,11 @@ brief warned about, so fetched with `git fetch origin main:refs/remotes/origin/m
 | Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave3` |
 |---|---|---|---|---|---|
 | E2 — Detection Tuning | `phase-e2-detection-tuning` | `/home/user/tremor-phase-e2` | — | — | — |
-| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **FAIL** | 1 | not yet |
+| F — Verification Agents | `phase-f-verification-agents` | `/home/user/tremor-phase-f` | **PASS** | 1 | not yet |
 
 Merge order (fixed): E2 → F.
 
-## Phase F — Verification Agents: verdict FAIL, round 1
+## Phase F — Verification Agents: verdict PASS (after 1 fix round)
 
 Commit `d1e6564` @ `phase-f-verification-agents` (pushed).
 
@@ -866,3 +866,13 @@ connect to the same Redis in every environment, not just the default port.
 line 13 and the hardcoded `DATABASE_URL` in `agents/tests/test_evidence.py`
 line 19. Do not change anything else. Re-run the checks and report in your
 Output Format."
+
+**Fix round 1 result: PASS.** Commit `ad5f9ad` @ `phase-f-verification-agents`
+(pushed). Diff reviewed: exactly the three requested lines changed (each to
+`os.environ.get("REDIS_URL"/"DATABASE_URL", <same default>)`), nothing else
+touched. Re-verified myself, not just accepted: fresh isolated
+`tremor-verify-f` project (ports 5439/6386) — migrate, seed,
+`test_verify_story_is_locked_against_concurrent_runs` run alone (**passes**,
+was failing before), full suite re-run (314 passed, 4 skipped — identical
+count to before the fix, confirming no regression), `make lint`/
+`make typecheck` clean. Phase F is **PASS**.
