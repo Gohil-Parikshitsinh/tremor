@@ -933,3 +933,36 @@ touched. Re-verified myself, not just accepted: fresh isolated
 was failing before), full suite re-run (314 passed, 4 skipped — identical
 count to before the fix, confirming no regression), `make lint`/
 `make typecheck` clean. Phase F is **PASS**.
+
+## Merges into `integration-wave3`
+
+Merge order (fixed): E2 → F.
+
+- **E2 → integration-wave3** (clean, no conflicts). After merge: single
+  Alembic head (E2 added none); `make lint`/`make typecheck`/`make test`
+  all clean, 291 passed/4 skipped (Python) + 32 web — exactly matching
+  Phase E2's own isolated numbers.
+- **F → integration-wave3**: two real conflicts, `Makefile` and
+  `docs/DECISIONS.md` (both phases appended their own marked section at the
+  same point) — additive, resolved by keeping both in full. Every other
+  file (`.env.example`, `README.md`, `agents/pyproject.toml`,
+  `worker/pyproject.toml`, `worker/src/worker/app.py`,
+  `docker-compose.yml`, `docs/CONTRACTS.md`, `docs/ARCHITECTURE.md`,
+  `uv.lock`) auto-merged cleanly (non-overlapping marked sections/new
+  files).
+- **Migration:** only one exists across both phases (F's `10be29a6504f`,
+  E2 added none) — no `down_revision` re-point needed. Confirmed a single
+  head (`10be29a6504f`) after the merge.
+- **No OpenAPI change:** `git diff main...integration-wave3 -- api/src/api/schemas/ api/src/api/routers/ api/openapi.json web/src/api/schema.d.ts`
+  is empty — neither phase added or changed an API route (Phase F's new
+  `verification_runs` table has no endpoint yet, by design — that's
+  Phase G's job per its own report). `make gen-api` was not needed.
+- Full re-verification after both merges, from a clean `docker compose
+  down -v && up -d postgres redis && make migrate && make seed`:
+  `make lint`/`make typecheck` clean; `make test` **333 passed, 4 skipped**
+  (Python) + 32 web — exactly 272 (Wave 2 baseline) + 19 (E2's net
+  additions) + 42 (F's net additions); web build clean;
+  `docker compose build` verified via the same one-off, uncommitted
+  CA-trust shim used throughout (sandbox-only P0-008 limitation) — all
+  three images (api, worker, web) build successfully, including the new
+  `agents` dependencies (litellm, LangGraph, openai client etc.).
