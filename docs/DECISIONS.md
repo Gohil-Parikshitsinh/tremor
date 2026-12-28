@@ -958,4 +958,44 @@ the extra query only runs for pairs that would otherwise merge), and
 directly) computes the merged member set's mean pairwise cosine similarity
 and compares it to `STORY_MERGE_MIN_COHESION`.
 
+## PE2-005 — v2 evaluation found a content bug in v2 itself and a structural signal-definition limitation; neither is "fixed" by touching v2 or tuning against it
+
+Final v1+v2 measurement (`eval/stories/report.md`) found two problems only
+visible once v2 (held-out) was actually run, after all v1-only tuning was
+done:
+
+1. **`fixtures/synthetic_eval_v2.jsonl`'s planted `spam_burst_claim` reuses
+   the same alarmist phrasing** ("share…", "spread the word", "before it is
+   deleted") as the planted `rumour_toll_tax`, so the two get merged into one
+   model story (confirmed by inspecting the actual story's members, not
+   guessed) and the merged story's genuine 12+ distinct authors correctly
+   stop `SIGNAL_MIN_DISTINCT_AUTHORS` from suppressing its signal — the gate
+   is working correctly on a story that is, itself, wrongly composed. This
+   reproduces identically on the **unmodified Phase-E-baseline** detector run
+   against v2, proving it's a fixture-content issue, not something Phase E2's
+   changes caused. Per the brief's rule, v2 is left exactly as frozen; this
+   is recorded as a defect to fix with a new `v3` generator (give the spam
+   burst distinct, non-rumour-adjacent vocabulary) in a future phase.
+2. **`spike`/`new_claim` cannot distinguish "a real, mundane local story
+   organically growing over time" from "an alarming surge"**: a story's own
+   early members are its spike baseline, so any event that starts at zero
+   and organically grows past `SIGNAL_SPIKE_MIN_COUNT` within an hour looks
+   "spiky", and `new_claim` fires for the same structural reason (every new
+   story is dissimilar to what came before it, by definition). v1's
+   background chatter (136 single-post, unrelated items, never growing) can
+   never exercise this; v2's deliberately-added size-1-to-30 background
+   events do, and the result is a background false-signal rate far above
+   target (87.1%) on otherwise correctly, purely clustered stories.
+
+Neither is treated as something to fix by tuning against v2 (forbidden by
+the brief) or by editing v2 (also forbidden). Both are recorded here and in
+`docs/DETECTION.md`'s "Known limitations" as real findings for a future
+phase: (1) regenerate the spam burst's text in a `v3` fixture; (2) redesign
+`spike`/`new_claim` (e.g. requiring co-occurrence with `provocative_language`
+or `fast_spread` before escalating, or basing the baseline on a cross-story
+"typical growth for this kind of story" rate instead of the story's own
+early history) — explicitly a signal-detection research question for the
+next phase, not a threshold this phase's tuning method (one dataset,
+one-at-a-time threshold changes) can respond to.
+
 # --- end Phase E2: detection tuning ---
