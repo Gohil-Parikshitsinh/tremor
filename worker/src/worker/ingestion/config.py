@@ -52,6 +52,20 @@ class IngestionSettings(BaseSettings):
     telegram_api_hash: str | None = None
     telegram_session_string: str | None = None
 
+    # --- Phase A2: free sources ---
+    # A descriptive User-Agent with a real contact URL, per this phase's
+    # "respect each provider" rule; used by GdeltConnector (GDELT's DOC API
+    # has no auth, but still deserves an identifiable client).
+    ingestion_contact_url: str = "https://github.com/tremor-project/tremor"
+    # GDELT asks API users for at most one request every 5s; shared across
+    # worker processes via ingestion/ratelimit.RedisRateLimiter.
+    gdelt_min_interval_seconds: float = 5.0
+    # Bluesky app password (free account): needed only for keyword search;
+    # author feeds run with no credentials at all. See docs/INGESTION.md.
+    bluesky_handle: str | None = None
+    bluesky_app_password: str | None = None
+    # --- end Phase A2 ---
+
     def require_author_hash_salt(self) -> str:
         if self.author_hash_salt:
             return self.author_hash_salt

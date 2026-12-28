@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -28,7 +29,9 @@ from worker.config import get_settings
 metadata = sa.MetaData()
 
 source_type_enum = sa.Enum(
-    "rss", "reddit", "youtube", "telegram", name="source_type", create_type=False
+    # --- Phase A2 ---: "gdelt"/"bluesky" added by this phase's migration.
+    "rss", "reddit", "youtube", "telegram", "gdelt", "bluesky",
+    name="source_type", create_type=False,
 )
 language_enum = sa.Enum("en", "hi", "gu", "hinglish", name="language", create_type=False)
 
@@ -64,6 +67,29 @@ raw_items_table = sa.Table(
     sa.Column("collected_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("content_hash", sa.String(64), nullable=False),
 )
+
+# --- Phase A2 --- `reference_articles`: fact-checker/official-source feeds
+# (`ReferenceFeedConnector`). Evidence for the future verification agents,
+# never content for story/signal detection: never read by `raw_items`-based
+# code, never enriched. See api/migrations/versions/1b51caa0b1be_*.py and
+# api/src/api/models/reference_article.py (the authoritative schema; this
+# Core `Table` mirrors it so `worker` never imports from `api/`, matching
+# the rest of this file — see its own module docstring).
+reference_articles_table = sa.Table(
+    "reference_articles",
+    metadata,
+    sa.Column("id", sa.Uuid, primary_key=True),
+    sa.Column("source_id", sa.Uuid, nullable=False),
+    sa.Column("url", sa.Text, nullable=False),
+    sa.Column("title", sa.Text, nullable=False),
+    sa.Column("summary", sa.Text),
+    sa.Column("language", language_enum),
+    sa.Column("published_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("collected_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("content_hash", sa.String(64), nullable=False),
+    sa.Column("claims", sa.ARRAY(sa.Text), nullable=False),
+)
+
 
 @asynccontextmanager
 async def session_scope() -> AsyncIterator[AsyncSession]:
@@ -228,6 +254,67 @@ async def insert_raw_items(session: AsyncSession, items: list[RawItem]) -> list[
         .values(rows)
         .on_conflict_do_nothing()
         .returning(raw_items_table.c.id)
+    )
+    return [row[0] for row in (await session.execute(stmt)).all()]
+
+
+@dataclass(frozen=True)
+class ReferenceArticleRecord:
+    """One row to write to `reference_articles` (not a `contracts` model: see
+    docs/DECISIONS.md PA2-001 — this phase's only contract change is the two
+    new `SourceType` values, so fact-checker/official-source articles get a
+    plain, worker-local shape instead of a new shared model)."""
+
+    id: UUID
+    source_id: UUID
+    url: str
+    title: str
+    summary: str | None
+    language: str | None
+    published_at: datetime
+    collected_at: datetime
+    content_hash: str
+    claims: list[str]
+
+
+async def insert_reference_articles(
+    session: AsyncSession, items: list[ReferenceArticleRecord]
+) -> list[UUID]:
+    """Insert new reference articles; returns only the ids actually inserted.
+
+    Mirrors `insert_raw_items`'s de-dup approach (bare `ON CONFLICT DO
+    NOTHING` against `content_hash`'s own UNIQUE constraint), but writes to
+    `reference_articles`, never `raw_items` — these rows are evidence for the
+    future verification agents, not content for story/signal detection.
+    """
+    if not items:
+        return []
+    seen: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        if item.content_hash in seen:
+            continue
+        seen.add(item.content_hash)
+        rows.append(
+            {
+                "id": item.id,
+                "source_id": item.source_id,
+                "url": item.url,
+                "title": item.title,
+                "summary": item.summary,
+                "language": item.language,
+                "published_at": item.published_at,
+                "collected_at": item.collected_at,
+                "content_hash": item.content_hash,
+                "claims": item.claims,
+            }
+        )
+
+    stmt = (
+        pg_insert(reference_articles_table)
+        .values(rows)
+        .on_conflict_do_nothing()
+        .returning(reference_articles_table.c.id)
     )
     return [row[0] for row in (await session.execute(stmt)).all()]
 

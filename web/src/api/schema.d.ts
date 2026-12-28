@@ -611,7 +611,7 @@ export interface components {
              * Source Type
              * @enum {string}
              */
-            source_type: "rss" | "reddit" | "youtube" | "telegram";
+            source_type: "rss" | "reddit" | "youtube" | "telegram" | "gdelt" | "bluesky";
             /** External Id */
             external_id: string;
             /** Url */
@@ -878,7 +878,7 @@ export interface components {
              * Source Type
              * @enum {string}
              */
-            source_type: "rss" | "reddit" | "youtube" | "telegram";
+            source_type: "rss" | "reddit" | "youtube" | "telegram" | "gdelt" | "bluesky";
             /** Source Name */
             source_name: string;
             /** External Id */
@@ -1238,7 +1238,7 @@ export interface operations {
         parameters: {
             query?: {
                 language?: ("en" | "hi" | "gu" | "hinglish") | null;
-                source_type?: ("rss" | "reddit" | "youtube" | "telegram") | null;
+                source_type?: ("rss" | "reddit" | "youtube" | "telegram" | "gdelt" | "bluesky") | null;
                 unlabelled_only?: boolean;
                 limit?: number;
                 offset?: number;
@@ -1308,7 +1308,7 @@ export interface operations {
                 labeller?: string | null;
                 sample?: string | null;
                 language?: ("en" | "hi" | "gu" | "hinglish") | null;
-                source_type?: ("rss" | "reddit" | "youtube" | "telegram") | null;
+                source_type?: ("rss" | "reddit" | "youtube" | "telegram" | "gdelt" | "bluesky") | null;
                 /** @description comma-separated item ids to skip this session */
                 exclude?: string | null;
             };

@@ -1,0 +1,20 @@
+{
+  "feed": [
+    {
+      "post": {
+        "uri": "at://did:plc:fakeauthordid000111/app.bsky.feed.post/3kfake003",
+        "cid": "bafyfakecid003",
+        "author": {
+          "did": "did:plc:fakeauthordid000111",
+          "handle": "totally-fake-handle.bsky.social",
+          "displayName": "Totally Fake Display Name",
+          "avatar": "https://cdn.bsky.app/img/avatar/plain/did:plc:fakeauthordid000111/fakeavatarblob"
+        },
+        "record": {
+          "text": "Oldest post on this page, an older routine update",
+          "createdAt": "2026-01-19T08:00:00.000Z"
+        }
+      }
+    }
+  ]
+}

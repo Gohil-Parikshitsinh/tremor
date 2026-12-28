@@ -1,5 +1,7 @@
 import { expect, test } from './fixtures'
 
+// Requires the hand-planted demo stories/alerts: run `make seed-demo` (not
+// plain `make seed`, which no longer plants them — see docs/DETECTION.md).
 const SCREENS: { name: string; path: string }[] = [
   { name: 'Overview', path: '/' },
   { name: 'Map', path: '/map' },

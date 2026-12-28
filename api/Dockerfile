@@ -12,6 +12,7 @@ COPY api ./api
 COPY worker ./worker
 COPY agents ./agents
 COPY enrichment ./enrichment
+COPY detection ./detection
 
 RUN uv sync --frozen --all-packages
 

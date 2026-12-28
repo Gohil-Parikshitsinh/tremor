@@ -20,8 +20,8 @@ RawItem -> EnrichedItem -> Story -> Signal -> AlertCandidate -> Alert
 | `Place` | name, kind, district, lat, lon, confidence | `Geocoder.geocode` (Phase B) | `Enricher`, map UI |
 | `Entity` | text, type, start, end | `Enricher` (Phase B) | dashboard story detail |
 | `EnrichedItem` | item_id, embedding (len 1024), places, location, entities, inflammatory_score, toxicity_score, model_versions | `Enricher.enrich` (Phase B) | `StoryDetector`, `SignalDetector` |
-| `Story` | id, title, summary, centroid (len 1024), area, district, first_seen, last_seen, item_count | `StoryDetector.assign` (Phase E, deferred; `make seed` hand-plants two stories for Wave 1 demo/test purposes) | `SignalDetector`, `Verifier`, API `/v1/stories`, map |
-| `Signal` | id, story_id, type, score, window_start, window_end, details | `SignalDetector.detect` (Phase E, deferred; `make seed` hand-plants signals for Wave 1 demo/test purposes) | `Verifier` / agents |
+| `Story` | id, title, summary, centroid (len 1024), area, district, first_seen, last_seen, item_count | `StoryDetector.assign` (Phase E: `detection.stories.EmbeddingStoryDetector`; `make seed-demo` still hand-plants two stories for the dashboard e2e suites) | `SignalDetector`, `Verifier`, API `/v1/stories`, map |
+| `Signal` | id, story_id, type, score, window_start, window_end, details | `SignalDetector.detect` (Phase E: `detection.signals.WindowSignalDetector`; `make seed-demo` still hand-plants signals for the dashboard e2e suites) | `Verifier` / agents |
 | `Evidence` | source, url, snippet, supports, retrieved_at | `EvidenceSearch.search` (agents) | `Verifier`, dashboard |
 | `AgentStep` | agent, action, input, output, timestamp | agents' LangGraph nodes | `Alert.reasoning` (audit trail shown in the dashboard) |
 | `AlertCandidate` | story_id, risk_score, severity, category, reasoning, evidence | `Verifier.verify` (agents) | whatever persists it as an `Alert` row |
@@ -30,7 +30,9 @@ RawItem -> EnrichedItem -> Story -> Signal -> AlertCandidate -> Alert
 | `GazetteerEntry` | id, name, name_hi, name_gu, aliases, kind, district, lat, lon | `fixtures/gazetteer_gujarat.csv` via `make seed` | `Geocoder` (Phase B) |
 
 Enums (`Literal` types in `contracts.models`): `SourceType` (rss, reddit,
-youtube, telegram), `Language` (en, hi, gu, hinglish), `PlaceKind` (state,
+youtube, telegram, gdelt, bluesky — `gdelt`/`bluesky` added by Phase A2;
+fact-checker/official-source feeds use `rss` with `config.role: "reference"`,
+not a new type), `Language` (en, hi, gu, hinglish), `PlaceKind` (state,
 district, city, town, area), `SignalType` (spike, fast_spread,
 provocative_language, new_claim), `Severity` (low, medium, high),
 `AlertCategory` (rumour, tension), `AlertStatus` (pending, approved,
@@ -44,8 +46,8 @@ dismissed), `LabelValue` (rumour, tension, normal).
 | `Enricher` | `enrich(item) -> EnrichedItem` | `FakeEnricher` | Phase B |
 | `Geocoder` | `geocode(text, language) -> list[Place]` | `FakeGeocoder` | Phase B |
 | `Embedder` | `embed(text)`, `embed_batch(texts)` | `FakeEmbedder` | Phase B |
-| `StoryDetector` | `assign(item, candidate_stories) -> Story` | `FakeStoryDetector` | Phase E (deferred out of Wave 1; still fake-only as of Wave 1) |
-| `SignalDetector` | `detect(story, items) -> list[Signal]` | `FakeSignalDetector` | Phase E (deferred out of Wave 1; still fake-only as of Wave 1) |
+| `StoryDetector` | `assign(item, candidate_stories) -> Story` | `FakeStoryDetector` | Phase E: `detection.stories.EmbeddingStoryDetector` (extends the method with keyword-only `raw_item`/`now`, see docs/DETECTION.md) |
+| `SignalDetector` | `detect(story, items) -> list[Signal]` | `FakeSignalDetector` | Phase E: `detection.signals.WindowSignalDetector` (extends the method with keyword-only `published_at`/`now`/`district_baseline_rate`/`older_stories`) |
 | `LLMClient` | `complete(prompt, system, temperature) -> str` | `FakeLLMClient` | agents |
 | `EvidenceSearch` | `search(query, max_results) -> list[Evidence]` | `FakeEvidenceSearch` | agents |
 | `Verifier` | `verify(story, evidence) -> AlertCandidate` | `FakeVerifier` | agents (LangGraph) |
@@ -69,6 +71,19 @@ column (`enrichments.location`, `stories.area`, `gazetteer.location` —
 created automatically by geoalchemy2, see `docs/DECISIONS.md` P0-010); GIN
 trigram on `gazetteer.name`; B-tree on every timestamp column used for
 filtering or windowing.
+
+**Phase A2** (`api/migrations/versions/1b51caa0b1be_gdelt_bluesky_source_types_reference_.py`)
+adds a `reference_articles` table (`id`, `source_id` fk `sources`, `url`,
+`title`, `summary`, `language`, `published_at`, `collected_at`,
+`content_hash` unique, `claims text[]`), written directly by
+`ReferenceFeedConnector` for fact-checker/official-source feeds. It is
+**evidence for the future verification agents, not content for story/signal
+detection**: rows here are never inserted into `raw_items`, never enriched,
+never clustered, and never sampled for labelling — the future agents phase
+reads it via a real `EvidenceSearch` implementation (today still
+`contracts.fakes.FakeEvidenceSearch`). Indexes: B-tree on `published_at`; GIN
+full-text (`simple` config, so Hindi/Gujarati text is tokenised on
+whitespace rather than English-stemmed) over `title`/`summary`.
 
 Two roles: `tremor_owner` (migrations only, via `OWNER_DATABASE_URL`) and
 `tremor_app` (runtime DML, via `DATABASE_URL`) — see `infra/postgres/init.sql`
@@ -153,12 +168,28 @@ and `docs/COORDINATION.md` for how Phase B's real `Enricher`/`Geocoder`/
   agreement, privacy-safe export; owns `web/label.html`,
   `web/src/labelling/`, and the `items.py`/`labels.py` routers; writes
   `labels`.
+- **Phase A2 (Free sources):** adds `GdeltConnector`, `BlueskyConnector` and
+  `ReferenceFeedConnector` alongside Phase A's existing connectors (never
+  replacing them — Reddit/YouTube/Telegram stay exactly as built, disabled
+  without credentials); Google News RSS and YouTube-channel RSS feeds
+  through the existing `RssConnector`. Writes `sources`/`raw_items` exactly
+  like Phase A's connectors, except `ReferenceFeedConnector`, which writes
+  only `reference_articles` and never dispatches `worker.tasks.enrich_item`.
+  One contract change: `SourceType` += `gdelt`, `bluesky`.
 - **agents:** unchanged from Phase 0 in Wave 1 — still the two-node
   `agents/src/agents/graph.py` graph with its fakes; real `LLMClient`,
   `EvidenceSearch`, `Verifier` are not yet wired in (future phase).
-- **Phase E (future):** `StoryDetector`, `SignalDetector`, and wiring the
-  real `agents/` verifier into the pipeline so `alerts` rows are produced
-  from genuinely-detected stories/signals rather than only `make seed`'s
-  hand-planted ones.
+- **Phase E (Story/signal detection):** real `StoryDetector`
+  (`detection.stories.EmbeddingStoryDetector`) and `SignalDetector`
+  (`detection.signals.WindowSignalDetector`), new `detection/` workspace
+  package; registers `worker.tasks.assign_story`/`detect_signals`/
+  `detect_signals_all`/`stories_backfill`/`merge_stories`; writes `stories`/
+  `story_items`/`signals` from real clustering/thresholds. `make seed` no
+  longer hand-plants demo stories/signals/alerts (`make seed-demo` restores
+  that for the dashboard e2e suites). Sends `worker.tasks.verify_story`
+  (not yet registered — a future phase's job) once a story's escalation
+  score crosses a threshold, gated off by default. See `docs/DETECTION.md`.
+  Does not wire the real `agents/` verifier itself, nor create `alerts` rows
+  — still a future phase.
 - **Phase H (Eval):** reads `labels` and `alerts` to score the pipeline; see
   `eval/README.md`.

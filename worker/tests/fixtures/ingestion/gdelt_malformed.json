@@ -1,0 +1,27 @@
+{
+  "articles": [
+    {
+      "url": "https://example-news.test/articles/missing-title",
+      "seendate": "20260115083000Z",
+      "domain": "example-news.test",
+      "language": "English",
+      "sourcecountry": "India"
+    },
+    {
+      "title": "No URL at all for this one",
+      "seendate": "20260115083000Z",
+      "domain": "example-news.test",
+      "language": "English",
+      "sourcecountry": "India"
+    },
+    "not-even-an-object",
+    {
+      "url": "https://example-news.test/articles/good-one",
+      "title": "A perfectly normal article that should survive",
+      "seendate": "20260115090000Z",
+      "domain": "example-news.test",
+      "language": "English",
+      "sourcecountry": "India"
+    }
+  ]
+}

@@ -101,9 +101,26 @@ flowchart LR
 were all built and merged. `StoryDetector`/`SignalDetector` were **descoped
 from Phase B to a new Phase E** during Wave 1 — Phase B shipped real
 `Enricher`/`Geocoder`/`Embedder` only; `stories`/`signals` rows in the merged
-system still come from `make seed`'s hand-planted fixtures, not from real
+system still came from `make seed`'s hand-planted fixtures, not from real
 detection. The table below is kept as originally written (the Phase 0 plan)
 with the B row and bullet list annotated to match what actually shipped.
+
+**Phase E outcome:** done — `detection.stories.EmbeddingStoryDetector`/
+`detection.signals.WindowSignalDetector` (new `detection/` package) now
+produce real `stories`/`story_items`/`signals` from clustering and windowed
+thresholds, wired into `worker.tasks.enrich_item`'s hand-off. `make seed` no
+longer hand-plants demo stories/signals/alerts; `make seed-demo` still does,
+for the dashboard e2e suites. See `docs/DETECTION.md` for the full design
+and `eval/stories/report.md` for the evaluation.
+
+**Phase A2 outcome:** done, in parallel with Phase E — `GdeltConnector`,
+`BlueskyConnector` and `ReferenceFeedConnector` added alongside Phase A's
+existing connectors (Reddit/YouTube/Telegram untouched, still disabled
+without credentials). Google News RSS and YouTube-channel RSS reuse the
+existing `RssConnector`. Fact-check/official-source feeds write only
+`reference_articles` (evidence for a future agents phase's `EvidenceSearch`,
+never story/signal detection input). One contract change: `SourceType` +=
+`gdelt`, `bluesky`. See `docs/INGESTION.md` for every source and its limits.
 
 | Phase | What it builds | Depends on |
 |---|---|---|
@@ -111,6 +128,7 @@ with the B row and bullet list annotated to match what actually shipped.
 | **A — Ingestion** | Real `Connector` per source type; writes `sources`, `raw_items` | Phase 0's `Connector` protocol + fakes |
 | **B — Enrichment** | Real `Enricher`, `Geocoder`, `Embedder`; writes `enrichments`. *(As shipped in Wave 1 — `StoryDetector`/`SignalDetector` moved to Phase E, see note above; `stories`/`story_items`/`signals` are still only `make seed`'s fixtures.)* | Phase 0's interfaces + fakes + `gazetteer` table |
 | **E — Story/signal detection** *(added post-Wave-1)* | Real `StoryDetector`, `SignalDetector`; writes `stories`, `story_items`, `signals` from real clustering/thresholds instead of fixtures | Phase B's real `enrichments` |
+| **A2 — Free sources** *(added post-Wave-1, parallel to E)* | Real `GdeltConnector`/`BlueskyConnector`/`ReferenceFeedConnector`, Google News/YouTube-channel RSS; writes `sources`/`raw_items` (or `reference_articles` for reference feeds, never `raw_items`) | Phase A's existing connector infrastructure |
 | **agents — Verification** | Real `LLMClient`, `EvidenceSearch`, `Verifier`; replaces the fakes passed into `agents/src/agents/graph.py`'s existing graph | Phase 0's `agents/` skeleton + Phase B's `Story`/`Signal` output |
 | **C — Dashboard** | Real `web/` UI: map, alert list/detail, review actions, live WS updates | Phase 0's API contract (works today against fixture data) |
 | **D — Labelling tool** | Real labelling UI | Phase 0's `/v1/labels*` endpoints (works today) |

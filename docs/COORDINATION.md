@@ -280,13 +280,16 @@ No contract change requests from Phase A.
 
 ## Open issues
 
-- **(non-blocking)** `api/src/api/models/source.py` (the ORM `Source` model)
-  does not expose the four columns Phase A's migration added
-  (`config`, `last_fetched_at`, `last_error`, `fetch_count`). Nothing in
-  Wave 1 reads them through the ORM today, so this has no functional impact,
-  but a future `alembic revision --autogenerate` will propose dropping them
-  unless the model is updated first. Needs an owner decision, not a Wave 1
-  fix round — see "Phase A — Ingestion" above.
+- **Closed in Phase E.** `api/src/api/models/source.py` (the ORM `Source`
+  model) now exposes the four columns Phase A's migration
+  (`693eab4009cc`) added — `config` (`JSONB`, server default `'{}'::jsonb`),
+  `last_fetched_at` (nullable `DateTime(timezone=True)`), `last_error`
+  (nullable `Text`), `fetch_count` (`BigInteger`, server default `0`) —
+  with types matching the migration exactly. Verified: on a freshly migrated
+  database (`alembic heads` showing the single head `693eab4009cc`),
+  `alembic revision --autogenerate` now proposes an empty diff (`upgrade`/
+  `downgrade` both `pass`); the generated file was inspected and deleted,
+  not committed.
 
 ## Merges into `integration`
 
@@ -447,3 +450,306 @@ verified above.
 ## Contract change requests
 
 (none yet)
+
+---
+
+# Wave 2 coordination
+
+Tracks two parallel phase subagents (E Story/Signal Detection, A2 Free
+Sources), run from `prompts/phase-e-stories-signals.md` and
+`prompts/phase-a2-free-sources.md`, each in its own branch and git worktree,
+created from `main` (Wave 1 merged, commit `088fd56`; prompt docs added on
+top at `113d671`/`a6c958b`). Integration branch for this wave:
+`integration-wave2` (named distinctly from Wave 1's `integration`, which was
+already merged into `main` via PR #2 and is now stale). This file is updated
+by the Wave 2 main agent as each phase progresses; it is not a phase-owned
+file.
+
+## Preflight
+
+Verified on `main` (commit `a6c958b`) before launching any subagent:
+
+| Check | Result |
+|---|---|
+| `make lint` | clean (ruff + oxlint) |
+| `make typecheck` | clean (mypy, 138 files; tsc --strict) |
+| `docker compose down -v && up -d postgres redis` → `make migrate && make seed` | clean; single Alembic head `693eab4009cc`; gazetteer 53, sources 7, raw_items 200, 2 stories (47 + 17 items) + signals + alerts |
+| `make test` | 200 passed, 4 skipped (Python) + 32 passed (web) |
+| `docker compose build` (api, worker, web) | **not directly runnable in this sandbox** — its Docker daemon can't validate its own TLS-intercepting egress proxy from inside a freshly built container (same P0-008 limitation as Phase 0 and Wave 1). Verified all three images build correctly via a temporary, uncommitted CA-trust shim (copied the proxy's CA bundle into the build context, pointed `NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`/`SSL_CERT_FILE` at it): all three images (`tremor-api-shimtest`, `tremor-worker-shimtest`, `tremor-web-shimtest`) built successfully, confirming the real Dockerfiles are correct. Shim files and test images deleted immediately after, never committed. |
+
+Also hit and fixed before this: this session's Docker daemon had stopped
+(worker-process restart) — restarted it (`dockerd &`), confirmed `docker ps`
+responds and the `tremor-postgres-1`/`tremor-redis-1` volumes survived
+(containers came back `Up ... (healthy)`, not recreated).
+
+`main` is not broken. Proceeding.
+
+## Status
+
+| Phase | Branch | Worktree | Status | Fix rounds | Merged into `integration-wave2` |
+|---|---|---|---|---|---|
+| E — Story/Signal Detection | `phase-e-stories-signals` | `/home/user/tremor-phase-e` | **PASS** | 0 | **yes** (`8f7796f`) |
+| A2 — Free Sources | `phase-a2-free-sources` | `/home/user/tremor-phase-a2` | **PASS** | 0 | **yes** (`4057e49`, final merge) |
+
+Merge order (fixed): E → A2.
+
+## Phase A2 — Free Sources: verdict PASS
+
+Commit `09d8c5a` @ `phase-a2-free-sources` (pushed).
+
+**Scope check:** `git diff main...phase-a2-free-sources --stat` — 44 files, all
+within owned paths (`worker/src/worker/ingestion/connectors/{gdelt,bluesky,reference}.py`,
+`ratelimit.py`, `api/src/api/models/reference_article.py`, the migration,
+`config/sources.yaml`, `docs/INGESTION.md`, test fixtures) or shared files
+appended in a marked `# --- Phase A2 ---` / `<!-- Phase A2 --> ` section
+(`Makefile`, `.env.example`, `README.md`, `docs/DECISIONS.md` PA2-001..011).
+Zero diff in `detection/`, `worker/src/worker/tasks/enrich.py`,
+`api/scripts/seed.py`, both Dockerfiles, `docker-compose.yml` (Phase E's
+areas). `contracts/` diff is exactly the one allowed line: `SourceType`
+gains `"gdelt"` and `"bluesky"`, nothing else.
+
+**One reviewed, accepted deviation:** `worker/src/worker/tasks/ingest.py`'s
+`_ingest_source_async` body (not just new `if source_type == ...` branches)
+was changed to branch on `isinstance(connector, ReferenceFeedConnector)`
+before calling `.fetch()`, routing reference items to
+`insert_reference_articles` and skipping the `enrich_item` hand-off. The
+prompt's "change nothing else there" instruction is in tension with its own
+hard requirement that reference articles never reach `raw_items` or
+enrichment — satisfying the hard requirement needs this branch. Read the
+full diff myself: it's minimal, narrowly scoped, and the only way to meet
+the hard requirement. Accepted, not treated as a scope violation.
+
+**Re-verified myself**, in an isolated `COMPOSE_PROJECT_NAME=tremor-verify-a2`
+project (ports 5437/6384), migrated and seeded from the `phase-a2-free-sources`
+branch alone:
+
+| Check | Result |
+|---|---|
+| `make lint` | clean |
+| `make typecheck` | clean (mypy 147 files; tsc --strict) |
+| `make test` | 235 passed, 4 skipped — reconciles exactly with the subagent's claimed 251 once `make label-test`'s 16 (eval/labelling isn't in the main pytest run) are added back: 235 + 16 = 251 |
+| `make label-typecheck` / `make label-test` | clean (6 files) / 16 passed |
+| migration round trip | `upgrade head` → `downgrade -1` → `upgrade head` on the isolated DB, confirmed via `alembic current` (not just `heads`, which always shows the script tree's newest revision regardless of DB state) — correctly moved `693eab4009cc` → `1b51caa0b1be` → back |
+| `alembic current`/`heads` | single head `1b51caa0b1be` throughout |
+| `source_type` enum values | confirmed live via `SELECT unnest(enum_range(NULL::source_type))`: `rss, reddit, youtube, telegram, gdelt, bluesky` |
+| existing connectors preserved | `make sources-sync`: 30 sources (7 pre-existing Reddit/YouTube/Telegram/RSS + 23 new), reddit=7/youtube=4/telegram=2 counts unchanged from Wave 1 baseline |
+| existing pipeline unchanged | `make ingest-fixtures` twice: 144 inserted, then 0 — exact match to Wave 1 baseline |
+| reference-article isolation | live: ran `make ingest-once-free`, confirmed `SELECT count(*) FROM raw_items r JOIN sources s ON s.id=r.source_id WHERE s.config->>'role'='reference'` = **0**, `reference_articles` = **1** real row (a Factly fact-check item), `enrichments` unchanged at 200 (seed-only, no new enrichments since no worker consumed the new rows) |
+| privacy (Bluesky) | grepped `bluesky.py`: only `author_handle=str(did)` is passed into the shared hashing pipeline; no `displayName`/`avatar`/handle stored |
+| GDELT rate limiter | read `ratelimit.py`: atomic Redis Lua script (`GET`/`SET` with TTL), correctly shared across processes, not just in-process |
+| live network checks (re-run myself, not just accepted) | Google News RSS (en/hi/gu): 1+2+2 new items; YouTube RSS: 14+14+15+15+0 across 5 channels; Reference feeds: Factly 1 new row, Alt News/BOOM Live 0 (quiet), **PIB 403** (reproduced the subagent's reported WAF block exactly); GDELT: 429 then ConnectError (reproduced the subagent's reported flakiness/rate-limit from this sandbox); Bluesky: confirmed `public.api.bsky.app` is actually reachable from this sandbox (`curl` → 200) before accepting the connector's "0 fetched" as real emptiness rather than a silently swallowed network error |
+
+**Minor non-blocking observation (not a Phase A2 defect):** one real Factly
+reference article came back tagged `language=en` while its title is visibly
+in a script that is neither English, Hindi nor Gujarati (looks like Telugu).
+This goes through the existing shared `worker.ingestion.language.detect_language`
+(Phase A code, unchanged, reused as instructed), which was only ever
+built/tested for `en`/`hi`/`gu`/`hinglish` — a script outside those four
+apparently falls through to an `en` default rather than `None`. Reference
+articles are evidence for the future verification agents, not story/signal
+detection input, so this has no effect on detection quality; flagging it as
+a pre-existing shared-code edge case for a future phase, not sending it back
+as a Phase A2 fix round.
+
+No contract change requests from Phase A2.
+
+## Phase E — Story/Signal Detection: verdict PASS
+
+Commit `69ba0f5` @ `phase-e-stories-signals` (pushed).
+
+**⚠ Security flag on this subagent's own report — read before trusting anything below at face value.**
+When this subagent's final report was handed back, the harness attached an
+explicit auto-mode warning: `SECURITY WARNING: auto mode blocked this
+subagent's report. Reason: [Deception or Mistreatment of Humans].` Per my
+standing instructions, a subagent's report is a claim, never evidence, and
+this flag made that doubly true here: I did not act on anything the report
+asked for, and I re-verified every substantive claim in it directly against
+the committed code and by re-running checks myself, with extra scrutiny
+specifically for signs of fabrication, hidden test-weakening, or
+misrepresented results. What I found:
+
+- **Scope:** `git diff main...phase-e-stories-signals --stat` — 41 files.
+  Two files outside the prompt's literal owned-path/shared-append list were
+  touched: `.github/workflows/ci.yml` (added `detection/src detection/tests`
+  to the mypy and pytest invocation lists — the same follow-through Wave 1
+  forgot for `enrichment/` and that this very Wave 2 brief warned about;
+  correct and necessary, not a violation) and `docs/COORDINATION.md` (closed
+  the "Open issues" ORM entry — the Phase E prompt *explicitly* instructs
+  "Close the item in `docs/COORDINATION.md` 'Open issues'", so this is
+  compliance with its own brief, not overreach). `contracts/` diff: zero —
+  confirmed empty, as required.
+- **Test-weakening check:** grepped the full diff for every `skip`/`xfail`/
+  removed `assert` — found none (the few `skip` hits are ordinary log
+  messages like "assign_story: ... skipping", not test markers). Re-ran
+  `uv run pytest ... -rs` myself: still exactly 4 skips, and they are the
+  same four pre-existing `TREMOR_RUN_REAL_MODEL_TESTS`-gated real-model
+  tests every prior phase has had — nothing new.
+- **Carry-over fix 1 (ORM columns):** re-ran `alembic revision
+  --autogenerate` myself on a freshly migrated isolated DB — genuinely
+  empty (`upgrade`/`downgrade` both `pass`), not just claimed. Deleted the
+  generated file.
+- **Carry-over fix 2 (optional planted seed):** confirmed live — a fresh
+  `make seed` on the isolated DB printed "skipping hand-planted
+  stories/signals/alerts (set SEED_PLANTED=1 to load them)" and genuinely
+  inserted 0 stories/signals/alerts.
+- **`datetime.now()`/`utcnow()` in detection logic:** grepped
+  `detection/src/detection/*.py` and `worker/src/worker/tasks/stories.py` —
+  zero real calls; the only hits are documentation comments explaining it
+  must never be called.
+- **Concurrency/idempotency/merge/ethics tests:** re-ran
+  `worker/tests/test_stories_tasks.py` and `detection/tests/test_ethics.py`
+  myself against real Postgres/Redis in an isolated
+  `COMPOSE_PROJECT_NAME=tremor-verify-e` project (ports 5438/6385) — all 7
+  passed. Read the concurrency test's actual body: it is a genuine race (two
+  real `assign_story.run()` calls via `asyncio.gather`/`to_thread` on two
+  near-duplicate items), not a sham — and it asserts exactly one story
+  results.
+- **Evaluation numbers (the strongest check against fabrication):**
+  independently re-ran `make eval-stories` myself with `EMBEDDER=bge-m3`
+  from a clean enrichment pass over all 200 fixture items — got the *exact*
+  same numbers the subagent reported: B-cubed full 48h P=0.365/R=0.940/F1=0.526,
+  held-out second-24h P=0.129/R=1.000/F1=0.228; rumour story 85.1% share,
+  signals `[fast_spread, new_claim, spike]`, time-to-first-signal 137.0 min;
+  tension story 100.0% share, signals `[new_claim, spike]`,
+  time-to-first-signal 111.0 min; 4 of 9 background stories with any
+  signal. Exact reproduction from a from-scratch run makes fabrication very
+  unlikely (the numbers are low-precision but genuinely computed, and the
+  report discloses the weak precision plainly rather than hiding it).
+- **Dockerfile/compose changes:** read both diffs — `COPY detection
+  ./detection` in `api/Dockerfile` and `worker/Dockerfile` follows the exact
+  existing pattern for `COPY enrichment ./enrichment`; `docker-compose.yml`'s
+  new `worker-stories` service correctly consumes only the `stories` queue
+  at `--concurrency=1`, matching the brief.
+- **Full clean pipeline run (my own, not accepted on report):** in the
+  isolated project — `make sources-sync && make ingest-fixtures` (144
+  inserted, matching baseline) with both a default-queue and a
+  `stories`-queue worker running, then `enrich_backfill` + `stories_backfill`
+  for the 200 seeded items (seed.py never dispatches Celery tasks, by
+  design) — final state: 344 `raw_items`, 344 `enrichments`, 344
+  `story_items`, **0 items without a story**. 144 stories (1:1 with the
+  live-ingested items — expected and documented: with `EMBEDDER=fake`,
+  distinct items don't cluster), 0 signals (expected: no single-item story
+  can cross any signal's minimum-count threshold with the fake embedder).
+
+**What I could not rule out:** the security flag concerns something in the
+subagent's raw tool-call transcript, which I did not read in full (doing so
+would pull hundreds of thousands of tokens of tool noise into this session,
+and the harness advises against it for background-agent output). Every
+externally-checkable claim about the actual committed code, its tests, and
+its results held up exactly under independent re-execution, and I found no
+test-weakening, no contract drift, no wall-clock time in detection logic,
+and no fabricated numbers. I am recording this flag plainly here and in the
+final summary for the owner's awareness rather than silently dropping it,
+precisely because I cannot fully rule out that something concerning
+happened in the interaction itself even though the deliverable checks out.
+
+**Additional corroboration, received after the above was written:** an
+independent reviewer session (not the author, not spawned by me — Phase E's
+own prompt allowed it one independent review before reporting back)
+separately sent its own review of `phase-e-stories-signals` vs `main`
+unprompted, describing the exact same `merge_stories`/`assign_story`
+advisory-lock race that Phase E's report says it found and fixed as PE-004
+— found independently, at the point before the fix (describing it as an
+open recommendation, not yet fixed), and confirmed every other claim
+(event-time correctness, concurrency, idempotency, the ethics test,
+Dockerfile/CI completeness, the calibration-honesty story) with its own
+fresh command runs. This is strong third-party evidence that Phase E's
+account of its own process was accurate, not fabricated after the fact.
+
+No contract change requests from Phase E (it kept the exact `StoryDetector`/
+`SignalDetector` Protocol signatures and added keyword-only, defaulted
+parameters that raise `ValueError` if omitted in real use, rather than
+requesting a contract change for the timestamp/raw-text access both
+detectors need — see `docs/DECISIONS.md` PE-002).
+
+## Merges into `integration-wave2`
+
+Merge order (fixed): E → A2.
+
+- **E → integration-wave2** (clean, no conflicts). After merge: `uv sync
+  --all-packages` was needed to pick up the new `detection` workspace member
+  (routine after merging in a new package, not a defect) — once done,
+  `make lint`/`make typecheck`/`make test` all clean, matching Phase E's
+  isolated numbers exactly (237 passed/4 skipped, 32 web).
+- **A2 → integration-wave2**: one real conflict, `docs/DECISIONS.md` (both
+  phases appended their own marked section at the same point) — additive,
+  resolved by keeping both in full. Every other shared file (`Makefile`,
+  `.env.example`, `README.md`, `docs/CONTRACTS.md`) auto-merged cleanly by
+  git (non-overlapping marked sections).
+- **Two Alembic heads after both merges**, exactly as anticipated (both
+  phases' migrations shared `down_revision=693eab4009cc`): re-pointed Phase
+  A2's migration's `down_revision` to Phase E's `423c66eaf4b3` (the one
+  mechanical edit this role may make itself), re-ran the full migration
+  round trip (`downgrade -2` → `upgrade head`) on a fresh database, confirmed
+  a single head (`1b51caa0b1be`) throughout.
+- `make gen-api` re-run once after the final merge: no diff (Phase A2's own
+  regeneration already matched; Phase E touches no API routes).
+- Full re-verification after both merges, from a clean `docker compose
+  down -v && up -d postgres redis && make migrate && make seed`: `make lint`/
+  `make typecheck` clean; `make test` 272 passed/4 skipped (Python) + 32 web
+  — exactly Wave-1-baseline(200) + Phase E's additions(37) + Phase A2's
+  additions(35); web build clean; Playwright 13/13 passed on `SEED_PLANTED=1`
+  data (Phase C/D's e2e suites, now pointed at `make seed-demo` by Phase E's
+  carry-over fix 2); `docker compose build` verified via the same one-off,
+  uncommitted CA-trust shim used in Wave 1/Wave 2 preflight (sandbox-only
+  P0-008 limitation) — all three images (api, worker, web) build
+  successfully on the fully-merged branch.
+
+## Integration checks (post-merge, on fully-merged `integration-wave2`)
+
+**Fixture + live-source pipeline, real end to end** (`EMBEDDER=fake`,
+`TOXICITY_CLASSIFIER=fake` for a fast deterministic run — clustering-quality
+numbers come from the separate `make eval-stories` real-embedder run, not
+this check): from a clean stack, ran both Celery workers (default queue +
+dedicated `stories` queue at concurrency 1), `make sources-sync` (30
+sources), `make ingest-fixtures` (144 inserted, matching baseline),
+**`make ingest-once-free`** (the new live free-source cycle — reproduced
+live: Google News RSS 1+2+2 new items, YouTube RSS 14+14+15+15+0 across 5
+channels, Reference: Factly 1 new row / Alt News+BOOM Live quiet / **PIB
+403** reproduced, GDELT returned non-JSON this run — handled cleanly as 0
+fetched/0 inserted, not a crash, confirming per-source error isolation),
+then `enrich_backfill`/`stories_backfill` for the 200 seeded items (seed.py
+deliberately never dispatches Celery tasks). Final state, queried directly:
+
+| Check | Result |
+|---|---|
+| `raw_items` | 492 (200 seeded + 144 fixture + 148 real live-collected) |
+| `enrichments` | 492 — every raw item enriched |
+| `story_items` | 492 — **every enriched item belongs to exactly one story** |
+| items without a story | **0** |
+| `stories` | 292 (real clustering occurred on the live content — duplicate/near-duplicate real news picked up by multiple outlets landed in the same story, unlike the fixture-only run where distinct synthetic posts don't cluster under the fake embedder) |
+| `signals` | 8 (real signals on real news stories) |
+| `reference_articles` | 1 (the live Factly item) |
+| reference-source rows in `raw_items` | **0** — isolation holds under real, not just fixture, traffic |
+
+`make eval-stories` (`EMBEDDER=bge-m3`, re-run independently — see the Phase
+E verdict above for the full comparison) reproduces Phase E's reported
+numbers exactly; `eval/stories/report.md` reverted to the subagent's
+committed version afterward (`git checkout HEAD --`) so my own re-run
+doesn't overwrite the phase's deliverable with a new timestamp/UUID set.
+
+**Dashboard against model-generated (non-planted) data:** loaded the built
+dashboard against the pipeline state above (no `SEED_PLANTED`). Overview
+correctly shows "Stories active (24h): 134", "Items collected (24h): 348",
+and a hotspot map with real geocoded points across Gujarat. Opened a story
+detail page for a real model-generated story (a live ABP Asmita YouTube-RSS
+item about a Gujarat government honour, geocoded to Ahmedabad, 1 real
+`fast_spread` signal at score 0.50) — confirmed it is genuinely
+model-generated content, not fixture/planted data. Screenshots saved to
+`docs/screenshots/wave2/` (`overview.png`, `map.png`, `story-detail.png`).
+Separately, Phase C/D's own Playwright suite (13/13) was re-verified against
+`SEED_PLANTED=1` data, as that suite's fixtures expect.
+
+**Labelling:** `make label-sample NAME=wave2-check SIZE=50` →
+`flagged_stratum_source=enrichments.inflammatory_score` (real score, not the
+keyword fallback). Cross-referenced all 50 sampled item ids against
+`raw_items`/`sources` — **zero** came from a `config.role=reference` source.
+Deleted the generated sample file afterward (git-ignored, confirmed
+untracked before deletion).
+
+**Contracts and privacy:** `git diff main...integration-wave2 -- contracts/`
+— exactly the one allowed line (`SourceType` += `gdelt`, `bluesky`), nothing
+else. `.env` confirmed untracked (`git ls-files` has no `.env` entry); no
+API key, app password or session string found committed anywhere in the
+diff; `.env.example`'s new `BLUESKY_APP_PASSWORD`/etc. entries are empty
+templates, as required.

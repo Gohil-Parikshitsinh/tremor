@@ -18,7 +18,7 @@ every shared model, interface and API endpoint.
 cp .env.example .env
 make up        # build and start postgres, redis, api, worker, web
 make migrate   # apply the database schema
-make seed      # load the gazetteer, sources, synthetic items and fixture alerts
+make seed      # load the gazetteer, sources and synthetic items
 ```
 
 Then open http://localhost:5173 (web) or http://localhost:8000/docs (API).
@@ -26,6 +26,16 @@ Then open http://localhost:5173 (web) or http://localhost:8000/docs (API).
 Other targets: `make test`, `make lint`, `make typecheck`, `make gen-api`
 (regenerates `web/src/api/schema.d.ts` from the live API), `make logs`,
 `make down`.
+
+<!-- Phase E: story/signal detection -->
+`make seed` no longer hand-plants demo stories/signals/alerts (see
+`docs/DETECTION.md`) — once the worker is running, real items get real
+stories and signals from `detection/`. For a dashboard demo or the dashboard
+e2e suites, which expect two specific demo alerts, run `make seed-demo`
+(`SEED_PLANTED=1`) instead, which does both: everything `make seed` loads,
+plus the two hand-planted stories (rumour in Anand, tension in Rajkot) with
+their signal and alert.
+<!-- end Phase E: story/signal detection -->
 
 <!-- Phase A: ingestion -->
 Ingestion-specific targets: `make sources-sync` (upsert `config/sources.yaml`
@@ -36,6 +46,17 @@ needed). See `docs/INGESTION.md` for each connector, required env vars, how
 to get each API key, rate limits/quotas, privacy rules, and how to add a
 source.
 <!-- end Phase A: ingestion -->
+
+<!-- Phase A2: free sources -->
+`make ingest-once-free` runs one live cycle over only the sources that need
+no API key at all: GDELT news search, Google News RSS, YouTube channel RSS,
+Bluesky author feeds, and fact-checker/official-source reference feeds.
+Reddit's API is closed to new apps and YouTube's Data API needs billing the
+owner doesn't have set up (see `docs/INGESTION.md`'s status note), so this
+target is what actually collects real content today. Reference feeds are
+evidence for the future verification agents, not detection input — they go
+to `reference_articles`, never `raw_items`.
+<!-- end Phase A2: free sources -->
 
 ## Layout
 
@@ -58,6 +79,13 @@ against the seeded database and `fixtures/`, writing
 `enrich_backfill` Celery tasks — see `docs/ENRICHMENT.md` for the models used,
 how to switch them, CPU cost and known gaps.
 
+<!-- --- Phase E: story/signal detection --- -->
+Phase E adds `make eval-stories` (runs `eval/stories/run_eval.py`, writing
+`eval/stories/report.md`) and real `worker.tasks.assign_story`/
+`detect_signals`/`detect_signals_all`/`stories_backfill`/`merge_stories`
+Celery tasks — see `docs/DETECTION.md` for how clustering and signal
+detection work, every threshold and why.
+
 ## Docs
 
 - `docs/ARCHITECTURE.md` — system diagram, data flow, phase plan
@@ -67,6 +95,8 @@ how to switch them, CPU cost and known gaps.
   labelling data by hand
 - `docs/ENRICHMENT.md` — Phase B: models used and why, CPU cost, languages
   covered, known gaps, how to switch models
+- `docs/DETECTION.md` — Phase E: how story clustering and signal detection
+  work, every threshold and why, concurrency/idempotency, known limits
 
 ## Data
 

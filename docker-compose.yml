@@ -74,6 +74,10 @@ services:
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
       TELEGRAM_SESSION_STRING: ${TELEGRAM_SESSION_STRING:-}
       # --- end Phase A: ingestion ---
+      # --- Phase E: story/signal detection ---
+      STORY_ON_ENRICH: ${STORY_ON_ENRICH:-true}
+      VERIFY_ON_SIGNAL: ${VERIFY_ON_SIGNAL:-false}
+      # --- end Phase E: story/signal detection ---
     depends_on:
       postgres:
         condition: service_healthy
@@ -85,6 +89,35 @@ services:
       timeout: 10s
       start_period: 15s
       retries: 5
+
+  # --- Phase E: story/signal detection ---
+  # Consumes only the `stories` queue, at Celery concurrency 1: two workers
+  # must never create two stories for the same event. A Postgres advisory
+  # lock inside worker.tasks.assign_story is the second, stronger guarantee
+  # (see docs/DETECTION.md "Concurrency") in case this is ever scaled past
+  # one replica by mistake.
+  worker-stories:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@postgres:5432/${POSTGRES_DB:-tremor}
+      REDIS_URL: redis://redis:6379/0
+      STORY_ON_ENRICH: ${STORY_ON_ENRICH:-true}
+      VERIFY_ON_SIGNAL: ${VERIFY_ON_SIGNAL:-false}
+    command: ["uv", "run", "celery", "-A", "worker.app", "worker", "--loglevel=info", "-Q", "stories", "--concurrency=1"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "uv", "run", "celery", "-A", "worker.app", "inspect", "ping", "-d", "celery@$$HOSTNAME", "--timeout", "5"]
+      interval: 15s
+      timeout: 10s
+      start_period: 15s
+      retries: 5
+  # --- end Phase E: story/signal detection ---
 
   # --- Phase A: ingestion ---
   # Schedules worker.tasks.ingest_all every INGEST_INTERVAL_MINUTES (see

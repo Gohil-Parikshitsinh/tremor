@@ -1,0 +1,37 @@
+{
+  "feed": [
+    {
+      "post": {
+        "uri": "at://did:plc:fakeauthordid000111/app.bsky.feed.post/3kfake001",
+        "cid": "bafyfakecid001",
+        "author": {
+          "did": "did:plc:fakeauthordid000111",
+          "handle": "totally-fake-handle.bsky.social",
+          "displayName": "Totally Fake Display Name",
+          "avatar": "https://cdn.bsky.app/img/avatar/plain/did:plc:fakeauthordid000111/fakeavatarblob"
+        },
+        "record": {
+          "text": "Newest post: unconfirmed reports of a water shortage in Anand, please verify before sharing",
+          "createdAt": "2026-01-20T10:00:00.000Z"
+        }
+      }
+    },
+    {
+      "post": {
+        "uri": "at://did:plc:fakeauthordid000111/app.bsky.feed.post/3kfake002",
+        "cid": "bafyfakecid002",
+        "author": {
+          "did": "did:plc:fakeauthordid000111",
+          "handle": "totally-fake-handle.bsky.social",
+          "displayName": "Totally Fake Display Name",
+          "avatar": "https://cdn.bsky.app/img/avatar/plain/did:plc:fakeauthordid000111/fakeavatarblob"
+        },
+        "record": {
+          "text": "Second newest post about routine civic news",
+          "createdAt": "2026-01-20T09:00:00.000Z"
+        }
+      }
+    }
+  ],
+  "cursor": "fake-page-2-cursor"
+}

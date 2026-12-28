@@ -53,7 +53,8 @@ jobs:
       - name: Mypy
         run: |
           uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
-            api/migrations/env.py worker/src worker/tests agents/src agents/tests
+            api/migrations/env.py worker/src worker/tests agents/src agents/tests \
+            detection/src detection/tests
 
       - name: Alembic migrate
         env:
@@ -69,7 +70,16 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@localhost:5432/tremor
           REDIS_URL: redis://localhost:6379/0
-        run: uv run pytest contracts/tests api/tests worker/tests agents/tests
+          # Matches the Makefile's own default (`AUTHOR_HASH_SALT ?=
+          # change-me-before-real-use`). Needed since Phase A2's
+          # test_reference_dispatch.py exercises the real
+          # worker.tasks.ingest._ingest_source_async path end to end
+          # (unlike earlier ingestion tests, which pass a salt directly to
+          # the functions under test), which reads IngestionSettings from
+          # the environment via the same require_author_hash_salt() every
+          # real connector uses.
+          AUTHOR_HASH_SALT: change-me-before-real-use
+        run: uv run pytest contracts/tests api/tests worker/tests agents/tests detection/tests
 
   web:
     runs-on: ubuntu-latest

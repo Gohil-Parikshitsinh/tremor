@@ -47,9 +47,41 @@ async def _ingest_fixtures() -> None:
     print(f"ingest-fixtures: {result}")
 
 
+# --- Phase A2 --- `make ingest-once-free`: one live cycle over only the
+# key-less sources (rss — including the Google News/YouTube-RSS/reference
+# entries — gdelt, bluesky). Reddit/YouTube(Data API)/Telegram are untouched
+# (they still need their own credentials, per Phase A).
+_FREE_SOURCE_TYPES = ("rss", "gdelt", "bluesky")
+
+
+async def _ingest_once_free() -> None:
+    from worker.tasks.ingest import _ingest_source_async
+
+    async with store.session_scope() as session:
+        rows = await store.list_active_sources(session)
+    free_rows = [row for row in rows if row.type in _FREE_SOURCE_TYPES]
+    if not free_rows:
+        print("ingest-once-free: no active key-less sources (run `make sources-sync` first)")
+        return
+    for row in free_rows:
+        # Unlike the real `worker.tasks.ingest_source` Celery task (which
+        # isolates one source's failure from the rest via its own try/except
+        # — see worker/src/worker/tasks/ingest.py), this CLI calls
+        # `_ingest_source_async` directly (matching `_ingest_once`'s existing
+        # pattern above); catch here too so one source's live failure (e.g. a
+        # provider's own WAF/outage) still lets every other source's cycle
+        # run and be reported, instead of aborting the whole command.
+        try:
+            result = await _ingest_source_async(row.id)
+            print(f"ingest-once-free: [{row.type}] {row.name!r}: {result}")
+        except Exception as exc:  # noqa: BLE001 - report, don't abort the rest
+            print(f"ingest-once-free: [{row.type}] {row.name!r}: FAILED: {exc!r}")
+
+
 _COMMANDS = {
     "sources-sync": _sources_sync,
     "ingest-once": _ingest_once,
+    "ingest-once-free": _ingest_once_free,
     "ingest-fixtures": _ingest_fixtures,
 }
 

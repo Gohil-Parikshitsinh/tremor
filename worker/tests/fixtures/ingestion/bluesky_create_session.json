@@ -1,0 +1,6 @@
+{
+  "accessJwt": "fake.jwt.token",
+  "refreshJwt": "fake.refresh.token",
+  "handle": "test-account-handle.bsky.social",
+  "did": "did:plc:faketestaccountdid333"
+}

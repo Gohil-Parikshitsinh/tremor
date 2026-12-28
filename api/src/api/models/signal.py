@@ -14,6 +14,18 @@ from api.models._enums import signal_type_enum
 
 class Signal(Base):
     __tablename__ = "signals"
+    # Added by Phase E's migration 423c66eaf4b3 ("signals idempotent
+    # upsert"): `worker.tasks.detect_signals` re-runs detection for the same
+    # story/window and must UPDATE, not duplicate, the existing row.
+    __table_args__ = (
+        sa.Index(
+            "ux_signals_story_type_window_start",
+            "story_id",
+            "type",
+            "window_start",
+            unique=True,
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
     story_id: Mapped[uuid.UUID] = mapped_column(
