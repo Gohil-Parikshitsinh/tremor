@@ -102,3 +102,24 @@ app.conf.beat_schedule = {
     },
 }
 # --- end Phase E: story/signal detection ---
+
+# --- Phase F: verification agents ---
+# Registers worker.tasks.verify_story/embed_references_backfill on this app.
+# worker.tasks.verify_story runs on its own `verify` queue (worker-verify
+# compose service, concurrency 2) so LLM-bound verification work never
+# competes with the default/stories queues. See
+# worker/src/worker/tasks/verify.py and docs/AGENTS.md.
+import worker.tasks.verify  # noqa: E402,F401
+
+app.conf.task_routes = {
+    **(app.conf.task_routes or {}),
+    "worker.tasks.verify_story": {"queue": "verify"},
+}
+app.conf.beat_schedule = {
+    **(app.conf.beat_schedule or {}),
+    "embed-references-backfill": {
+        "task": "worker.tasks.embed_references_backfill",
+        "schedule": 10 * 60.0,
+    },
+}
+# --- end Phase F: verification agents ---

@@ -81,11 +81,16 @@ flowchart LR
    or existing `Story` (nearest-centroid clustering); `SignalDetector` derives
    `Signal`s (spike, fast spread, provocative language, new claim) for that
    story's current window.
-3. **Verification (agents).** When a story's signals cross a threshold
-   (owned by whichever phase wires this trigger — Phase B or the worker), the
-   LangGraph graph in `agents/` gathers `Evidence` and asks a `Verifier` for
-   an `AlertCandidate`: a risk score, severity, category (rumour vs tension)
-   and a reasoning trail (`AgentStep`s).
+3. **Verification (Phase F).** When a story's escalation score crosses
+   `VERIFY_THRESHOLD` (Phase E's `worker.tasks.detect_signals`),
+   `worker.tasks.verify_story` runs the real 7-node LangGraph in `agents/`:
+   it triages the story's claim, searches `reference_articles` for
+   corroborating/contradicting `Evidence` (`agents.evidence.
+   ReferenceEvidenceSearch`), fact-checks each item against the claim, and
+   deterministically scores the result into an `AlertCandidate` — a risk
+   score, severity, category (rumour vs tension) and a full reasoning trail
+   (`AgentStep`s). See docs/AGENTS.md for the graph diagram, every node,
+   the score formula and the safety rules.
 4. **Human review (Phase C).** An `AlertCandidate` becomes an `Alert` row at
    `status: pending`. The dashboard shows it on a map (via `/v1/map/hotspots`)
    and in a list (`/v1/alerts`); an analyst approves or dismisses it
@@ -129,7 +134,8 @@ never story/signal detection input). One contract change: `SourceType` +=
 | **B — Enrichment** | Real `Enricher`, `Geocoder`, `Embedder`; writes `enrichments`. *(As shipped in Wave 1 — `StoryDetector`/`SignalDetector` moved to Phase E, see note above; `stories`/`story_items`/`signals` are still only `make seed`'s fixtures.)* | Phase 0's interfaces + fakes + `gazetteer` table |
 | **E — Story/signal detection** *(added post-Wave-1)* | Real `StoryDetector`, `SignalDetector`; writes `stories`, `story_items`, `signals` from real clustering/thresholds instead of fixtures | Phase B's real `enrichments` |
 | **A2 — Free sources** *(added post-Wave-1, parallel to E)* | Real `GdeltConnector`/`BlueskyConnector`/`ReferenceFeedConnector`, Google News/YouTube-channel RSS; writes `sources`/`raw_items` (or `reference_articles` for reference feeds, never `raw_items`) | Phase A's existing connector infrastructure |
-| **agents — Verification** | Real `LLMClient`, `EvidenceSearch`, `Verifier`; replaces the fakes passed into `agents/src/agents/graph.py`'s existing graph | Phase 0's `agents/` skeleton + Phase B's `Story`/`Signal` output |
+| **agents — Verification** *(this row was the Phase 0 plan; see **Phase F** below for what was actually built, post-Wave-1 and post-Phase-E, in parallel with Phase E2)* | Real `LLMClient`, `EvidenceSearch`, `Verifier`; replaces the fakes passed into `agents/src/agents/graph.py`'s existing graph | Phase 0's `agents/` skeleton + Phase B's `Story`/`Signal` output |
+| **F — Verification agents** *(added post-Wave-2, parallel to E2)* | Real `LLMClient` (LiteLLM-backed), `EvidenceSearch` (hybrid FTS+vector over `reference_articles`), the full 7-node verification LangGraph; registers `worker.tasks.verify_story`/`embed_references_backfill`; writes `alerts`, `verification_runs` | Phase E's escalation score/signals, Phase A2's `reference_articles`, Phase B's embedder |
 | **C — Dashboard** | Real `web/` UI: map, alert list/detail, review actions, live WS updates | Phase 0's API contract (works today against fixture data) |
 | **D — Labelling tool** | Real labelling UI | Phase 0's `/v1/labels*` endpoints (works today) |
 | **H — Eval** | Scores the pipeline against `labels` | Phases A, B, agents and D's output; see `eval/README.md` |

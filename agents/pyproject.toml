@@ -1,13 +1,21 @@
 [project]
 name = "tremor-agents"
 version = "0.1.0"
-description = "Tremor LangGraph agents skeleton: no real graph yet, only wiring over the fakes."
+description = "Tremor Phase F: real LangGraph verification agents (LiteLLM-backed LLMClient, hybrid reference-article EvidenceSearch, the full verification graph)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "langgraph>=0.2",
     "langchain-core>=0.3",
     "pydantic-settings>=2.6",
     "tremor-contracts",
+    # --- Phase F: verification agents ---
+    # Pinned exactly (not >=): the only module that imports it is agents.llm;
+    # see docs/DECISIONS.md PF-001.
+    "litellm==1.115.1",
+    "redis>=5.2",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    # --- end Phase F ---
 ]
 
 [tool.uv.sources]

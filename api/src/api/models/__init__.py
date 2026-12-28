@@ -15,6 +15,7 @@ from api.models.reference_article import ReferenceArticle  # --- Phase A2 ---
 from api.models.signal import Signal
 from api.models.source import Source
 from api.models.story import Story, StoryItem
+from api.models.verification_run import VerificationRun  # --- Phase F ---
 
 __all__ = [
     "Alert",
@@ -29,4 +30,5 @@ __all__ = [
     "Source",
     "Story",
     "StoryItem",
+    "VerificationRun",  # --- Phase F ---
 ]

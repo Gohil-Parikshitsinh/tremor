@@ -119,6 +119,41 @@ services:
       retries: 5
   # --- end Phase E: story/signal detection ---
 
+  # --- Phase F: verification agents ---
+  # Consumes only the `verify` queue, at Celery concurrency 2: LLM calls are
+  # the slow part of this pipeline, so this queue is scaled independently of
+  # the default/stories queues rather than sharing their concurrency budget.
+  worker-verify:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tremor_app:tremor_app_dev_pw@postgres:5432/${POSTGRES_DB:-tremor}
+      REDIS_URL: redis://redis:6379/0
+      LLM: ${LLM:-fake}
+      LLM_PROVIDER_MODEL: ${LLM_PROVIDER_MODEL:-ollama/llama3.1}
+      LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-30}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
+      LLM_MAX_CALLS_PER_MINUTE: ${LLM_MAX_CALLS_PER_MINUTE:-20}
+      LLM_DAILY_BUDGET_USD: ${LLM_DAILY_BUDGET_USD:-0}
+      EMBEDDER: ${EMBEDDER:-fake}
+      VERIFY_MIN_INTERVAL_MINUTES: ${VERIFY_MIN_INTERVAL_MINUTES:-30}
+      VERIFY_RESEND_DELTA: ${VERIFY_RESEND_DELTA:-0.15}
+    command: ["uv", "run", "celery", "-A", "worker.app", "worker", "--loglevel=info", "-Q", "verify", "--concurrency=2"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "uv", "run", "celery", "-A", "worker.app", "inspect", "ping", "-d", "celery@$$HOSTNAME", "--timeout", "5"]
+      interval: 15s
+      timeout: 10s
+      start_period: 15s
+      retries: 5
+  # --- end Phase F: verification agents ---
+
   # --- Phase A: ingestion ---
   # Schedules worker.tasks.ingest_all every INGEST_INTERVAL_MINUTES (see
   # worker/src/worker/app.py's beat_schedule). Separate from `worker` so the

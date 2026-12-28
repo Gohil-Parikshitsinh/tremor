@@ -25,3 +25,8 @@ severity_enum = sa.Enum("low", "medium", "high", name="severity")
 alert_category_enum = sa.Enum("rumour", "tension", name="alert_category")
 alert_status_enum = sa.Enum("pending", "approved", "dismissed", name="alert_status")
 label_value_enum = sa.Enum("rumour", "tension", "normal", name="label_value")
+# --- Phase F: verification agents ---
+verification_outcome_enum = sa.Enum(
+    "alert", "dropped", "error", "skipped_budget", name="verification_outcome"
+)
+# --- end Phase F ---

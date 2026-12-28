@@ -19,12 +19,14 @@ dependencies = [
     # --- end Phase A: ingestion ---
     "tremor-enrichment",  # --- Phase B: enrichment ---
     "tremor-detection",  # --- Phase E: story/signal detection ---
+    "tremor-agents",  # --- Phase F: verification agents ---
 ]
 
 [tool.uv.sources]
 tremor-contracts = { workspace = true }
 tremor-enrichment = { workspace = true }  # --- Phase B: enrichment ---
 tremor-detection = { workspace = true }  # --- Phase E: story/signal detection ---
+tremor-agents = { workspace = true }  # --- Phase F: verification agents ---
 
 [build-system]
 requires = ["hatchling"]

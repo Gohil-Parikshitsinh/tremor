@@ -876,3 +876,137 @@ covers this correctly for the real Celery path; `ingestion/cli.py`'s
 try/except so a live run still reports every other source's real count
 when one source's provider rejects the request, instead of aborting the
 whole command.
+
+# --- Phase F: verification agents ---
+
+## PF-001 — LiteLLM Python SDK only, pinned exactly, confined to one module
+
+**Options:** (a) run the LiteLLM proxy server as a separate process/service;
+(b) call the LiteLLM Python SDK (`litellm.acompletion`) directly in-process.
+
+**Decision:** (b). No extra service to deploy/health-check for a worker
+queue that already has its own process (`worker-verify`); the SDK gives the
+same model-string abstraction, fallback list and cost tracking
+(`litellm.completion_cost`, `litellm.model_cost`) a proxy would, with less
+moving parts. `litellm==1.115.1` is pinned exactly (not `>=`) in
+`agents/pyproject.toml`, and `agents/src/agents/llm.py` is the **only**
+module in this repo that imports it — every other module (including
+`worker/src/worker/tasks/verify.py`) goes through `agents.llm.AgentLLMClient`
+only. Verified with `grep -rn "import litellm" .` finding exactly one hit.
+
+## PF-002 — `agents.graph.run_verification`'s signature changed outright
+
+Phase 0's skeleton shipped `run_verification(story, query, *,
+evidence_search=None, verifier=None)`, built only to prove a two-node graph
+ran end to end over the `EvidenceSearch`/`Verifier` fakes. The real graph
+needs the story's own items (to triage/extract a claim), its current
+signals and escalation score (to score) — none of which a bare `Story` +
+search `query` can carry, and the single `Verifier.verify(story, evidence)`
+call the old skeleton made doesn't match seven named nodes with their own
+reasoning trace. Searched for every other caller (`grep -rn
+"run_verification\|build_graph"`) before changing it: none existed outside
+`agents/tests/test_graph.py` and the skeleton itself, so there was no
+"existing caller" to actually preserve compatibility for — changing the
+signature outright (new keyword-only `raw_items`/`signals`/
+`escalation_score`/`item_embeddings`/`districts`) was the honest choice
+over keeping a shape that couldn't carry what the real graph needs. The one
+real caller, `worker.tasks.verify_story`, is written directly against the
+new signature.
+
+## PF-003 — `ALERT_MIN_RISK` calibrated to 0.3, not an arbitrary 0.5
+
+Running `make eval-agents` against `make seed-demo`'s two planted stories
+(each carrying exactly **one** signal — `spike` 0.9 for the rumour, 
+`provocative_language` 0.7 for the tension story) surfaced that
+`detection.escalation.compute_escalation_score` weights a single signal
+*type* well under 1.0 even at its own max score (`spike` alone caps at
+0.30, `provocative_language` alone at 0.25) — so `agents.scoring`'s own
+0.40 weight on escalation score can contribute at most ~0.12 from a single
+real signal. Combined with a genuine fact-check contradiction/support, the
+two planted stories scored 0.483 and 0.3225 respectively — both comfortably
+under a naive default of 0.5, which would have silently dropped both of
+them. `0.3` is the highest round threshold that alerts on both of this
+fixture's planted stories while keeping genuinely unescalating background
+chatter (~0.21, no signals, no evidence either way) below it. Documented
+here rather than silently tuning the fixture or the formula's weights to
+fit a pre-chosen threshold: this is a real, measured property of combining
+Phase E's own escalation formula with a single-signal story, not a flaw in
+either phase alone.
+
+## PF-004 — fact-check verdicts matched by quote content, not by index
+
+First draft had the model return `{"evidence_index": int, "verdict": ...,
+"quote": ...}` per item. Building `fixtures/llm_scripts/default_fake.json`
+and `eval/agents/run_eval.py` against the real `ReferenceEvidenceSearch`
+exposed the problem directly: Reciprocal Rank Fusion reorders evidence
+every run (ranking depends on the underlying FTS/vector scores, which can
+tie or reorder on insignificant changes), so a scripted (or real-model)
+verdict keyed to a fixed position silently applied to the *wrong* evidence
+item whenever the merge order shifted — found by running the eval against
+the real hybrid search, not by unit tests alone (which happened to use a
+single evidence item each). Replaced `evidence_index` entirely:
+`FactCheckVerdictItem` now carries only `verdict`+`quote`, and
+`agents.graph._match_evidence_by_quote` finds the one evidence item whose
+own stored snippet contains that quote verbatim (requiring >= 12 characters,
+and exactly one match — an ambiguous or too-short quote is discarded, not
+guessed). This is strictly more robust than the index design and doubles as
+the "no invented evidence" guardrail the spec asked for: a hallucinated
+quote simply fails to match any real evidence item.
+
+## PF-005 — `ScriptedLLMClient`'s fact-check script patterns are evidence-scoped
+
+A related bug the same eval run caught: `fixtures/llm_scripts/
+default_fake.json`'s fact-check entries originally matched `anand`/`rajkot`
+anywhere in the whole prompt — but the fact-check prompt includes the full
+evidence dump *after* the claim, and with only 6 reference articles in the
+fixture and the vector branch returning all of them regardless of
+relevance, the Rajkot story's fact-check prompt incidentally contained the
+word "Anand" (from an unrelated evidence snippet included in its own
+evidence list), causing the *Anand-specific* script entry to match a
+Rajkot-story fact-check call. Fixed with a bounded lookahead
+(`TASK: fact_check(?:(?!Evidence items:)[\s\S])*anand`) that only matches
+text appearing *before* the `Evidence items:` marker — i.e. only the claim
+itself, never the evidence dump. A reminder that a scripted fake exercising
+a real retrieval component needs patterns scoped as carefully as real
+prompts would be.
+
+## PF-006 — budget gate pre-estimates cost from LiteLLM's own pricing table
+
+`LLM_DAILY_BUDGET_USD=0` ("no paid calls") has to be enforced *before* a
+call, not just by refusing to log negative balances afterward — but the
+real per-call cost (`litellm.completion_cost`) is only known from the
+provider's response, after the call already happened. `agents.llm.
+_per_token_prices` instead looks up `model` in `litellm.model_cost` (its
+own bundled pricing table) and estimates `prompt_tokens/4 (chars) *
+input_cost_per_token + LLM_MAX_TOKENS * output_cost_per_token` before
+calling; a model `litellm` has no pricing entry for (true of every local
+Ollama model, which really is free) estimates to `$0` and is never
+budget-gated, while a known-priced paid model is refused outright at
+`$0` budget without ever being called. Documented, accepted limitation: a
+brand-new paid model with no pricing data yet in `litellm.model_cost` can't
+be pre-estimated and would need its *first* call's real cost recorded
+before the budget gate catches it — `agents/tests/test_llm.py::
+test_budget_zero_refuses_a_known_paid_model_without_calling_it` proves the
+common (known-model) case; there is no test for the unknown-model gap since
+it would require a model literally absent from LiteLLM's shipped table.
+
+## PF-007 — `worker.tasks.verify_story`'s own resend/interval tracking is independent of Phase E's
+
+`detection.escalation.should_send_verify` (Phase E) decides whether
+`worker.tasks.detect_signals` *sends* `worker.tasks.verify_story` at all,
+tracked via a Redis `tremor:verify-last-score:<story_id>` key. This phase
+needed its own, separate guard — `VERIFY_MIN_INTERVAL_MINUTES`/
+`VERIFY_RESEND_DELTA` in `agents.config.Settings` — because `verify_story`
+has to stay idempotent and rate-limited *on its own terms* even if it's
+ever invoked another way (a manual `make verify-story`, a future
+API-triggered re-verification, a retried Celery message): it reads its own
+`verification_runs` history (`started_at`, `trigger_escalation_score` of
+the most recent run for that story), not Phase E's Redis key, so Phase E
+retuning or clearing its own dedup state can never accidentally cause two
+real verification runs back-to-back. The two settings deliberately share
+the *name* `VERIFY_RESEND_DELTA` (and, by default, the same value) because
+the underlying question — "how much must the escalation score rise before
+this is worth doing again?" — is genuinely the same one both phases are
+answering, just against different state.
+
+# --- end Phase F: verification agents ---
