@@ -46,21 +46,35 @@ async def _insert_source(session: AsyncSession) -> UUID:
 
 
 async def _insert_raw_item(
-    session: AsyncSession, source_id: UUID, text_body: str, published_at: datetime
+    session: AsyncSession,
+    source_id: UUID,
+    text_body: str,
+    published_at: datetime,
+    *,
+    author_handle_hash: str | None = "_unset",
 ) -> UUID:
     item_id = uuid4()
+    # Phase E2's distinct-author signal gate (docs/DECISIONS.md PE2-002)
+    # needs *some* author identity to count as distinct per item; default to
+    # one unique hash per inserted item (a different real poster per test
+    # post, the common case these tests simulate) unless a test explicitly
+    # passes `author_handle_hash=None` (no hash -> falls back to source_id,
+    # i.e. "one distinct source") or a shared value (to simulate one author).
+    if author_handle_hash == "_unset":
+        author_handle_hash = f"phase-e-test-author-{item_id}"
     await session.execute(
         text(
             "INSERT INTO raw_items "
-            "(id, source_id, external_id, text, language, published_at, collected_at, "
-            "content_hash) "
-            "VALUES (:id, :source_id, :external_id, :text, 'en', :published_at, "
-            ":collected_at, :content_hash)"
+            "(id, source_id, external_id, author_handle_hash, text, language, "
+            "published_at, collected_at, content_hash) "
+            "VALUES (:id, :source_id, :external_id, :author_handle_hash, :text, 'en', "
+            ":published_at, :collected_at, :content_hash)"
         ),
         {
             "id": item_id,
             "source_id": source_id,
             "external_id": f"phase-e-test-{item_id}",
+            "author_handle_hash": author_handle_hash,
             "text": text_body,
             "published_at": published_at,
             "collected_at": published_at,
@@ -383,3 +397,83 @@ async def test_merge_stories_repoints_alerts(db_session: AsyncSession) -> None:
     finally:
         await db_session.execute(text("DELETE FROM alerts WHERE id = :id"), {"id": alert_id})
         await _cleanup(db_session, source_id, [older_item, newer_item])
+
+
+async def test_merge_stories_skips_a_pair_whose_members_are_not_cohesive(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase E2 (docs/DECISIONS.md PE2-004): two stories' *centroids* can
+    coincidentally land close together (forced here, as if two unrelated
+    stories happened to drift to near-identical centroids) without their
+    actual members agreeing with each other at all — merging them anyway
+    would silently combine two different real events. `merge_keeps_cohesion`
+    must refuse that merge even though the centroid-similarity gate alone
+    would have allowed it."""
+    from worker.tasks import stories as stories_tasks
+
+    monkeypatch.setattr(
+        stories_tasks,
+        "get_settings",
+        lambda: Settings(story_merge_threshold=0.5, story_merge_min_cohesion=0.9),
+    )
+
+    source_id = await _insert_source(db_session)
+    now = datetime.now(UTC)
+
+    # Two members per story, deliberately about unrelated topics so their
+    # embeddings don't agree with each other (mean pairwise similarity well
+    # under the 0.9 cohesion floor configured above).
+    a_text1, a_text2 = "completely unrelated civic topic one", "a second unrelated angle on it"
+    b_text1, b_text2 = "an entirely different sports topic", "yet another unrelated weather note"
+
+    a_item1 = await _insert_raw_item(db_session, source_id, a_text1, now)
+    a_item2 = await _insert_raw_item(db_session, source_id, a_text2, now)
+    await _insert_enrichment(db_session, a_item1, deterministic_embedding(a_text1))
+    await _insert_enrichment(db_session, a_item2, deterministic_embedding(a_text2))
+
+    b_item1 = await _insert_raw_item(db_session, source_id, b_text1, now + timedelta(minutes=1))
+    b_item2 = await _insert_raw_item(db_session, source_id, b_text2, now + timedelta(minutes=1))
+    await _insert_enrichment(db_session, b_item1, deterministic_embedding(b_text1))
+    await _insert_enrichment(db_session, b_item2, deterministic_embedding(b_text2))
+
+    # Force both stories' *stored* centroids to be identical (as if they'd
+    # coincidentally drifted together), well above story_merge_threshold=0.5,
+    # independent of what their actual members' embeddings say.
+    shared_centroid = deterministic_embedding("a shared, forced centroid value")
+    shared_centroid_literal = "[" + ",".join(repr(float(x)) for x in shared_centroid) + "]"
+
+    story_a_id, story_b_id = uuid4(), uuid4()
+    for story_id, t, items in (
+        (story_a_id, now, [a_item1, a_item2]),
+        (story_b_id, now + timedelta(minutes=1), [b_item1, b_item2]),
+    ):
+        await db_session.execute(
+            text(
+                "INSERT INTO stories (id, title, summary, centroid, first_seen, last_seen, "
+                "item_count) VALUES (:id, 'x', 'x', CAST(:centroid AS vector), :t, :t, 2)"
+            ),
+            {"id": story_id, "centroid": shared_centroid_literal, "t": t},
+        )
+        for item_id in items:
+            await db_session.execute(
+                text("INSERT INTO story_items (story_id, item_id) VALUES (:sid, :iid)"),
+                {"sid": story_id, "iid": item_id},
+            )
+    await db_session.commit()
+
+    try:
+        await asyncio.to_thread(merge_stories.run)
+
+        for story_id in (story_a_id, story_b_id):
+            row = (
+                await db_session.execute(
+                    text("SELECT item_count FROM stories WHERE id = :id"), {"id": story_id}
+                )
+            ).first()
+            assert row is not None  # neither story was merged away
+            assert row[0] == 2  # item_count unchanged, nothing repointed
+    finally:
+        await db_session.execute(
+            text("DELETE FROM stories WHERE id IN (:a, :b)"), {"a": story_a_id, "b": story_b_id}
+        )
+        await _cleanup(db_session, source_id, [a_item1, a_item2, b_item1, b_item2])

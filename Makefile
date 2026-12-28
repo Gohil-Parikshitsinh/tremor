@@ -131,3 +131,27 @@ label-typecheck:
 label-test:
 	uv run pytest eval/labelling/tests
 # --- end Phase D ---
+
+# --- Phase E2 ---
+.PHONY: gdelt-probe eval-stories-v2
+
+## Evaluate the real story/signal detection pipeline against the frozen
+## held-out set (fixtures/synthetic_eval_v2.jsonl). Use EMBEDDER=bge-m3
+## TOXICITY_CLASSIFIER=real for the fully real-model numbers reported in
+## eval/stories/report.md.
+eval-stories-v2:
+	DATABASE_URL="$(DATABASE_URL)" DATASET=v2 uv run python eval/stories/run_eval.py --dataset v2
+
+## One logged, rate-limit-respecting live query against the real GDELT DOC
+## API, using config/sources.yaml's own configured query (default: the
+## English entry; pass GDELT_PROBE_LANG=hi or GDELT_PROBE_LANG=gu for the
+## others). Diagnoses the Wave 2 "GDELT returned 0 items" report - see
+## worker/src/worker/ingestion/connectors/gdelt.py's probe docstring and
+## docs/DECISIONS.md for what was found running this from this phase's own
+## sandbox (reachable, but the configured English query is rejected by
+## GDELT itself with "Your query was too short or too long").
+GDELT_PROBE_LANG ?= en
+gdelt-probe:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
+		uv run python -m worker.ingestion.connectors.gdelt "$(GDELT_PROBE_LANG)"
+# --- end Phase E2 ---

@@ -15,13 +15,17 @@ calls `datetime.now()`.
 from __future__ import annotations
 
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from contracts.models import EnrichedItem, RawItem, Story
 
 from detection._math import cosine_similarity, normalize, running_mean
 from detection.config import Settings, get_settings
 from detection.text import first_sentence, split_sentences
+
+# (raw_text, embedding) per existing member of a candidate story — the same
+# shape `recompute_title_summary` takes. See docs/DECISIONS.md PE2-003.
+CandidateMembers = dict[UUID, list[tuple[str, list[float]]]]
 
 
 class EmbeddingStoryDetector:
@@ -37,6 +41,7 @@ class EmbeddingStoryDetector:
         *,
         raw_item: RawItem | None = None,
         now: datetime | None = None,
+        candidate_members: CandidateMembers | None = None,
     ) -> Story:
         if now is None:
             raise ValueError(
@@ -46,19 +51,26 @@ class EmbeddingStoryDetector:
             )
 
         district = item.places[0].district if item.places else None
+        s = self.settings
+        join_threshold = s.story_join_threshold
+        if raw_item is not None and len(raw_item.text) <= s.story_short_text_max_chars:
+            join_threshold = s.story_join_threshold_short_text
 
         best: Story | None = None
         best_score = float("-inf")
         for candidate in candidate_stories:
-            score = cosine_similarity(item.embedding, candidate.centroid)
+            raw_similarity = cosine_similarity(item.embedding, candidate.centroid)
+            score = raw_similarity * _time_decay(candidate.last_seen, now, s)
             if district is not None and candidate.district == district:
-                score += self.settings.story_district_boost
+                score += s.story_district_boost
             if score > best_score:
                 best_score = score
                 best = candidate
 
-        if best is not None and best_score >= self.settings.story_join_threshold:
-            return self._join(best, item, now=now)
+        if best is not None and best_score >= join_threshold:
+            members = (candidate_members or {}).get(best.id)
+            if _passes_anti_chain(item.embedding, best.centroid, members, s):
+                return self._join(best, item, now=now)
 
         return self._new_story(item, raw_item=raw_item, district=district, now=now)
 
@@ -104,6 +116,50 @@ class EmbeddingStoryDetector:
         )
 
 
+def _time_decay(last_seen: datetime, now: datetime, settings: Settings) -> float:
+    """1.0 for a story active right now, halving every
+    `story_time_decay_half_life_hours` of (event-time) quiet since. A story
+    that's gone quiet for a long time needs a closer embedding match to keep
+    absorbing new items — see docs/DECISIONS.md, "Reduce chaining/drift".
+    `story_time_decay_half_life_hours <= 0` disables decay (always 1.0),
+    e.g. for tests that don't care about it.
+    """
+    half_life = settings.story_time_decay_half_life_hours
+    if half_life <= 0:
+        return 1.0
+    hours_quiet = max((now - last_seen).total_seconds() / 3600.0, 0.0)
+    return float(0.5 ** (hours_quiet / half_life))
+
+
+def _passes_anti_chain(
+    item_embedding: list[float],
+    candidate_centroid: list[float],
+    members: list[tuple[str, list[float]]] | None,
+    settings: Settings,
+) -> bool:
+    """Anti-chaining (docs/DECISIONS.md PE2-003): the item must be similar
+    not only to the candidate's (possibly drifted) centroid but to at least
+    one of its most-central existing members, so a story can't drift away
+    from what it actually started as by absorbing one loosely-related item
+    at a time. Skipped (always passes) when the caller doesn't supply
+    `members` at all — a brand-new/unknown story, or a caller that predates
+    this check — never when it supplies an empty list for a story that
+    genuinely has no members yet (also skipped, nothing to compare against).
+    """
+    if not members:
+        return True
+    ranked = sorted(
+        members,
+        key=lambda m: cosine_similarity(m[1], candidate_centroid),
+        reverse=True,
+    )
+    top = ranked[: settings.story_anti_chain_members_checked]
+    best_member_similarity = max(
+        cosine_similarity(item_embedding, embedding) for _text, embedding in top
+    )
+    return best_member_similarity >= settings.story_anti_chain_min_member_similarity
+
+
 def _mean_area(
     prev_area: tuple[float, float] | None,
     prev_count: int,
@@ -131,6 +187,39 @@ def _mean_area(
         (prev_lon * prev_count + new_lon) / total,
         (prev_lat * prev_count + new_lat) / total,
     )
+
+
+def merge_keeps_cohesion(
+    members_a: list[list[float]],
+    members_b: list[list[float]],
+    settings: Settings | None = None,
+) -> bool:
+    """True if merging two stories' members would not drag the combined
+    story's mean pairwise cosine similarity below `story_merge_min_cohesion`
+    (docs/DECISIONS.md PE2-004) — a second, members-level check in addition
+    to the centroid-similarity `story_merge_threshold` the task layer already
+    applies, so two centroids that happen to land close together (e.g. two
+    small, early, still-noisy stories) don't get merged into something whose
+    actual members don't cohere. Pure function, no DB access: the task layer
+    fetches both stories' members itself only for pairs that already crossed
+    `story_merge_threshold` (merge_stories's own gate), so this never runs
+    for every pair of active stories, only candidates.
+
+    Always True for fewer than 2 combined members (nothing to compare).
+    """
+    settings = settings or get_settings()
+    combined = members_a + members_b
+    n = len(combined)
+    if n < 2:
+        return True
+    total = 0.0
+    count = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            total += cosine_similarity(combined[i], combined[j])
+            count += 1
+    mean_similarity = total / count
+    return mean_similarity >= settings.story_merge_min_cohesion
 
 
 def recompute_title_summary(

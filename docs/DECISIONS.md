@@ -876,3 +876,162 @@ covers this correctly for the real Celery path; `ingestion/cli.py`'s
 try/except so a live run still reports every other source's real count
 when one source's provider rejects the request, instead of aborting the
 whole command.
+
+# --- Phase E2: detection tuning ---
+
+## PE2-001 — `fixtures/synthetic_eval_v2.jsonl` is frozen before any tuning
+
+Phase E's own fixture (`fixtures/synthetic_items.jsonl`, 200 posts/48h) is too
+small and too easy to serve as a held-out test (its held-out "second 24h"
+B-cubed precision was 0.129 — see `eval/stories/report.md`). Before writing
+or changing a single line of `detection/` in this phase,
+`fixtures/generators/make_eval_v2.py` (fixed `random.seed(20260211)`)
+generated `fixtures/synthetic_eval_v2.jsonl` — 574 invented posts over 72h
+(2026-03-02 06:00 UTC start, a different window from v1 so the two are never
+confused), each with a ground-truth `event_id`: 2 planted rumours, 2 planted
+tension events, one single-author "spam burst" (must fire no signal), and 42
+background events (sizes 1-30) including the hard positives/negatives the
+brief asked for (multilingual paraphrase, headline-only posts, same-city
+same-day pair, three shared-vocabulary pairs, generic-templated headlines).
+See `eval/stories/README.md` for the full description.
+
+**Frozen at this commit. SHA-256 of `fixtures/synthetic_eval_v2.jsonl`:**
+
+```
+502cabe60f9ad4c9ce76737844d7163ba38d38b5515f58b2788281149a3594fd
+```
+
+v1 remains the only dataset used for tuning (`eval/stories/experiments.md`
+logs every setting tried against it); v2 is measured exactly twice — once as
+the unchanged-Phase-E baseline, once after tuning — and never edited after
+this commit. If a bug is ever found in it, the fix is a new `v3` generator
+and file, recorded as a new decision, never a silent edit to v2.
+
+## PE2-002 — distinct-author/source context threaded the same way event time is (PE-002's pattern, extended)
+
+`SIGNAL_MIN_DISTINCT_AUTHORS` (spike/fast_spread) needs, per item, a key that
+identifies "the same real-world author": `RawItem.author_handle_hash` when
+present, else `f"source:{source_id}"` (a news feed with no author hash is
+still "one distinct source" per article, so a single outlet re-publishing
+the same wire story repeatedly doesn't manufacture distinct authors, but
+genuinely different outlets covering the same event do count as distinct).
+Neither `author_handle_hash` nor `source_id` is on `contracts.models.
+EnrichedItem` (frozen, same reason as PE-002). Rather than request a contract
+change, `WindowSignalDetector.detect` gained one more keyword-only,
+defaulted parameter, `author_keys: dict[UUID, str] | None`, following PE-002's
+exact precedent (Liskov-compatible: a bare Protocol-shape call still works;
+real callers — `worker.tasks.detect_signals`, `eval/stories/run_eval.py` —
+always supply it). Omitting it only disables the distinct-author gate (falls
+back to "every item counts as a distinct author", i.e. Phase E's original
+behaviour) rather than raising, unlike `now`/`published_at`: a missing
+author-identity map is "we don't know", not "silently using the wrong clock",
+and every existing Phase E caller/test that doesn't pass it should keep
+working rather than start raising `ValueError`.
+
+## PE2-003 — anti-chaining compares the item against recent story members, fetched by the task layer (PE-002's pattern, extended again)
+
+`Story` (frozen) has no member list. The anti-chaining rule (section 2 of the
+brief: an item must be similar to the story's centroid **and** to at least
+one of its recent/most-central members, not just the drifting centroid) needs
+those members' embeddings. `EmbeddingStoryDetector.assign` gained one more
+keyword-only, defaulted parameter, `candidate_members: dict[UUID, list[tuple[str,
+list[float]]]] | None` (candidate story id -> that story's `(raw_text,
+embedding)` members, same shape `recompute_title_summary` already takes),
+fetched by `worker.tasks.assign_story`/`eval/stories/run_eval.py` exactly the
+way `_fetch_story_members` already fetches them for title recomputation —
+no new query shape, reusing an existing one. Omitting it **disables**
+anti-chaining (falls back to centroid-only, i.e. Phase E's original
+behaviour) rather than raising: unlike event time, "we don't have member
+history yet" is a legitimate state for a brand-new story (zero members to
+compare against) and for any caller that predates this change.
+
+## PE2-004 — merge-floor check reads the already-fetched active stories' member similarity, not a new query
+
+The brief's "stricter merge threshold and a rule that merging never produces
+a story whose members' average pairwise similarity falls below a floor"
+needed per-member embeddings for both stories being considered for a merge.
+`worker.tasks._merge_stories_async` already loads every active story for the
+merge sweep; it now also calls `_fetch_story_members` for the two candidate
+stories only when their centroids already cross `story_merge_threshold` (so
+the extra query only runs for pairs that would otherwise merge), and
+`detection.stories.merge_keeps_cohesion` (pure function, unit-tested
+directly) computes the merged member set's mean pairwise cosine similarity
+and compares it to `STORY_MERGE_MIN_COHESION`.
+
+## PE2-005 — v2 evaluation found a content bug in v2 itself and a structural signal-definition limitation; neither is "fixed" by touching v2 or tuning against it
+
+Final v1+v2 measurement (`eval/stories/report.md`) found two problems only
+visible once v2 (held-out) was actually run, after all v1-only tuning was
+done:
+
+1. **`fixtures/synthetic_eval_v2.jsonl`'s planted `spam_burst_claim` reuses
+   the same alarmist phrasing** ("share…", "spread the word", "before it is
+   deleted") as the planted `rumour_toll_tax`, so the two get merged into one
+   model story (confirmed by inspecting the actual story's members, not
+   guessed) and the merged story's genuine 12+ distinct authors correctly
+   stop `SIGNAL_MIN_DISTINCT_AUTHORS` from suppressing its signal — the gate
+   is working correctly on a story that is, itself, wrongly composed. This
+   reproduces identically on the **unmodified Phase-E-baseline** detector run
+   against v2, proving it's a fixture-content issue, not something Phase E2's
+   changes caused. Per the brief's rule, v2 is left exactly as frozen; this
+   is recorded as a defect to fix with a new `v3` generator (give the spam
+   burst distinct, non-rumour-adjacent vocabulary) in a future phase.
+2. **`spike`/`new_claim` cannot distinguish "a real, mundane local story
+   organically growing over time" from "an alarming surge"**: a story's own
+   early members are its spike baseline, so any event that starts at zero
+   and organically grows past `SIGNAL_SPIKE_MIN_COUNT` within an hour looks
+   "spiky", and `new_claim` fires for the same structural reason (every new
+   story is dissimilar to what came before it, by definition). v1's
+   background chatter (136 single-post, unrelated items, never growing) can
+   never exercise this; v2's deliberately-added size-1-to-30 background
+   events do, and the result is a background false-signal rate far above
+   target (87.1%) on otherwise correctly, purely clustered stories.
+
+Neither is treated as something to fix by tuning against v2 (forbidden by
+the brief) or by editing v2 (also forbidden). Both are recorded here and in
+`docs/DETECTION.md`'s "Known limitations" as real findings for a future
+phase: (1) regenerate the spam burst's text in a `v3` fixture; (2) redesign
+`spike`/`new_claim` (e.g. requiring co-occurrence with `provocative_language`
+or `fast_spread` before escalating, or basing the baseline on a cross-story
+"typical growth for this kind of story" rate instead of the story's own
+early history) — explicitly a signal-detection research question for the
+next phase, not a threshold this phase's tuning method (one dataset,
+one-at-a-time threshold changes) can respond to.
+
+## PE2-006 — GDELT's "0 items" was a live, reproduced query-rejection response, not a network block
+
+Diagnosed live against the real DOC API from this phase's own sandbox, not
+guessed: the host itself is reachable (a plain `query=gujarat` request
+returns real JSON results; a 429 response under burst traffic was also
+observed and is handled correctly by the existing rate limiter/error
+isolation) — but **the exact query `config/sources.yaml`'s English `gdelt:`
+entry builds (13 OR'd place names AND 7 OR'd topic words, combined with
+`sourcecountry:IN sourcelang:english`) gets HTTP 200 back with the plain-text
+body `"Your query was too short or too long."` instead of JSON**, reproduced
+twice (once by hand with `curl`, once via `make gdelt-probe` using the real
+connector code). This is exactly Wave 2's "GDELT returned 0 items"/"GDELT
+returned non-JSON content" finding — the connector's existing non-JSON
+handling already returned `[]` cleanly rather than crashing, but the log
+message gave no way to tell this specific, fixable cause apart from genuine
+emptiness. Fixed in `worker/src/worker/ingestion/connectors/gdelt.py`: the
+warning now includes GDELT's own response text (truncated), tested with a
+fixture reproducing this exact response
+(`test_gdelt_connector_rejected_query_logs_gdelt_own_error_text`).
+
+This sandbox also saw intermittent connection resets on the same host,
+independent of the query content (`ws_closed_mid_exchange` at the network
+layer, before any HTTP response) — consistent with this sandbox's documented
+network flakiness (PA2-004), not a permanent block; `make gdelt-probe`
+(new, Phase E2) lets the project owner re-run the exact same query from an
+environment with reliable network access.
+
+**Not fixed in this phase** (query content lives in `config/sources.yaml`,
+not an owned path for this phase): the query is very likely too long/complex
+for GDELT's parser (13+7 OR'd terms is unusual for this API; the probe above
+reproduces the exact rejection). Recommended for whoever owns
+`config/sources.yaml`: split the English `gdelt:` entry into several shorter
+queries (e.g. one per 3-4 cities, or a places-only query plus a separate
+topics-only query run on alternating cycles) rather than one long
+conjunction, and re-run `make gdelt-probe` to confirm JSON comes back.
+
+# --- end Phase E2: detection tuning ---

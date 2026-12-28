@@ -54,7 +54,7 @@ jobs:
         run: |
           uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
             api/migrations/env.py worker/src worker/tests agents/src agents/tests \
-            detection/src detection/tests
+            enrichment/src enrichment/tests detection/src detection/tests
 
       - name: Alembic migrate
         env:
@@ -79,7 +79,7 @@ jobs:
           # the environment via the same require_author_hash_salt() every
           # real connector uses.
           AUTHOR_HASH_SALT: change-me-before-real-use
-        run: uv run pytest contracts/tests api/tests worker/tests agents/tests detection/tests
+        run: uv run pytest contracts/tests api/tests worker/tests agents/tests enrichment/tests detection/tests
 
   web:
     runs-on: ubuntu-latest
