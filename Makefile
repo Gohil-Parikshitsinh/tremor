@@ -45,7 +45,8 @@ lint:
 typecheck:
 	uv run mypy contracts/src contracts/tests api/src api/tests api/scripts \
 		api/migrations/env.py worker/src worker/tests agents/src agents/tests \
-		enrichment/src enrichment/tests eval/enrichment detection/src detection/tests eval/stories
+		enrichment/src enrichment/tests eval/enrichment detection/src detection/tests eval/stories \
+		eval/agents
 	cd web && pnpm run typecheck
 
 # --- Phase B: enrichment ---
@@ -155,3 +156,19 @@ gdelt-probe:
 	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" AUTHOR_HASH_SALT="$(AUTHOR_HASH_SALT)" \
 		uv run python -m worker.ingestion.connectors.gdelt "$(GDELT_PROBE_LANG)"
 # --- end Phase E2 ---
+
+# --- Phase F: verification agents ---
+## Load fixtures/reference_articles_synthetic.jsonl, embed them, run the real
+## verification graph over every make seed-demo story, and write
+## eval/agents/report.md. Defaults to LLM=fake (scripted, deterministic);
+## pass LLM=real (and a reachable model/credentials) for a real-model run.
+eval-agents:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" LLM="$(or $(LLM),fake)" \
+		uv run python eval/agents/run_eval.py
+
+## Enqueue worker.tasks.verify_story for one story id (requires the stack up
+## and worker-verify running, or run synchronously with CELERY_TASK_ALWAYS_EAGER=1).
+verify-story:
+	DATABASE_URL="$(DATABASE_URL)" REDIS_URL="$(REDIS_URL)" LLM="$(or $(LLM),fake)" \
+		uv run python -c "from worker.tasks.verify import verify_story; import json; print(json.dumps(verify_story.run('$(ID)')))"
+# --- end Phase F: verification agents ---

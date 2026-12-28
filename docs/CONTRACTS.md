@@ -48,9 +48,9 @@ dismissed), `LabelValue` (rumour, tension, normal).
 | `Embedder` | `embed(text)`, `embed_batch(texts)` | `FakeEmbedder` | Phase B |
 | `StoryDetector` | `assign(item, candidate_stories) -> Story` | `FakeStoryDetector` | Phase E: `detection.stories.EmbeddingStoryDetector` (extends the method with keyword-only `raw_item`/`now`, see docs/DETECTION.md) |
 | `SignalDetector` | `detect(story, items) -> list[Signal]` | `FakeSignalDetector` | Phase E: `detection.signals.WindowSignalDetector` (extends the method with keyword-only `published_at`/`now`/`district_baseline_rate`/`older_stories`) |
-| `LLMClient` | `complete(prompt, system, temperature) -> str` | `FakeLLMClient` | agents |
-| `EvidenceSearch` | `search(query, max_results) -> list[Evidence]` | `FakeEvidenceSearch` | agents |
-| `Verifier` | `verify(story, evidence) -> AlertCandidate` | `FakeVerifier` | agents (LangGraph) |
+| `LLMClient` | `complete(prompt, system, temperature) -> str` | `FakeLLMClient` | Phase F: `agents.llm.LiteLLMClient` (real, LiteLLM SDK) / `agents.llm.ScriptedLLMClient` (deterministic, used in tests/CI/eval) |
+| `EvidenceSearch` | `search(query, max_results) -> list[Evidence]` | `FakeEvidenceSearch` | Phase F: `agents.evidence.ReferenceEvidenceSearch` (hybrid FTS + pgvector over `reference_articles`, RRF-merged) |
+| `Verifier` | `verify(story, evidence) -> AlertCandidate` | `FakeVerifier` | Phase F: the real `agents.graph` LangGraph (its stable public entry point is `agents.graph.run_verification`, not a `Verifier`-shaped object — see docs/DECISIONS.md PF-002 and docs/AGENTS.md) |
 
 Every fake lives in `contracts/src/contracts/fakes/`, is deterministic, and
 never touches the network or downloads a model. `contracts/tests/` proves each
@@ -77,13 +77,24 @@ adds a `reference_articles` table (`id`, `source_id` fk `sources`, `url`,
 `title`, `summary`, `language`, `published_at`, `collected_at`,
 `content_hash` unique, `claims text[]`), written directly by
 `ReferenceFeedConnector` for fact-checker/official-source feeds. It is
-**evidence for the future verification agents, not content for story/signal
+**evidence for the verification agents, not content for story/signal
 detection**: rows here are never inserted into `raw_items`, never enriched,
-never clustered, and never sampled for labelling — the future agents phase
-reads it via a real `EvidenceSearch` implementation (today still
-`contracts.fakes.FakeEvidenceSearch`). Indexes: B-tree on `published_at`; GIN
-full-text (`simple` config, so Hindi/Gujarati text is tokenised on
-whitespace rather than English-stemmed) over `title`/`summary`.
+never clustered, and never sampled for labelling — Phase F's
+`agents.evidence.ReferenceEvidenceSearch` reads it. Indexes: B-tree on
+`published_at`; GIN full-text (`simple` config, so Hindi/Gujarati text is
+tokenised on whitespace rather than English-stemmed) over `title`/`summary`.
+
+**Phase F** (`api/migrations/versions/10be29a6504f_verification_runs_and_reference_.py`)
+adds `reference_articles.embedding vector(1024) null` (HNSW, cosine —
+backfilled by `worker.tasks.embed_references_backfill`, beat, every 10 min,
+using Phase B's embedder) and a new `verification_runs` table (`id`,
+`story_id` fk `stories`, `trigger_escalation_score`, `started_at`,
+`finished_at`, `outcome` enum `alert`/`dropped`/`error`/`skipped_budget`,
+`alert_id` fk `alerts` null, `risk_score` null, `drop_reason` null,
+`reasoning jsonb`, `evidence jsonb`, `llm_calls jsonb`, `total_cost_usd`,
+`error` null) — one row per `worker.tasks.verify_story` run, whatever its
+outcome, so every automatic verification is auditable even when it produced
+no alert. See docs/AGENTS.md.
 
 Two roles: `tremor_owner` (migrations only, via `OWNER_DATABASE_URL`) and
 `tremor_app` (runtime DML, via `DATABASE_URL`) — see `infra/postgres/init.sql`
@@ -176,9 +187,6 @@ and `docs/COORDINATION.md` for how Phase B's real `Enricher`/`Geocoder`/
   like Phase A's connectors, except `ReferenceFeedConnector`, which writes
   only `reference_articles` and never dispatches `worker.tasks.enrich_item`.
   One contract change: `SourceType` += `gdelt`, `bluesky`.
-- **agents:** unchanged from Phase 0 in Wave 1 — still the two-node
-  `agents/src/agents/graph.py` graph with its fakes; real `LLMClient`,
-  `EvidenceSearch`, `Verifier` are not yet wired in (future phase).
 - **Phase E (Story/signal detection):** real `StoryDetector`
   (`detection.stories.EmbeddingStoryDetector`) and `SignalDetector`
   (`detection.signals.WindowSignalDetector`), new `detection/` workspace
@@ -187,9 +195,17 @@ and `docs/COORDINATION.md` for how Phase B's real `Enricher`/`Geocoder`/
   `story_items`/`signals` from real clustering/thresholds. `make seed` no
   longer hand-plants demo stories/signals/alerts (`make seed-demo` restores
   that for the dashboard e2e suites). Sends `worker.tasks.verify_story`
-  (not yet registered — a future phase's job) once a story's escalation
-  score crosses a threshold, gated off by default. See `docs/DETECTION.md`.
-  Does not wire the real `agents/` verifier itself, nor create `alerts` rows
-  — still a future phase.
+  once a story's escalation score crosses a threshold, gated by
+  `VERIFY_ON_SIGNAL` (default off). See `docs/DETECTION.md`.
+- **Phase F (Verification agents):** real `LLMClient`
+  (`agents.llm.LiteLLMClient`, LiteLLM SDK), `EvidenceSearch`
+  (`agents.evidence.ReferenceEvidenceSearch`, hybrid FTS+vector over
+  `reference_articles`) and the full 7-node LangGraph
+  (`agents.graph.run_verification`) replacing Phase 0's two-node skeleton;
+  registers `worker.tasks.verify_story` (queue `verify`) and
+  `worker.tasks.embed_references_backfill` (beat); writes `alerts` (create
+  or update the one `pending` alert per story) and `verification_runs` (one
+  row per run, every outcome). New `worker-verify` compose service. See
+  docs/AGENTS.md.
 - **Phase H (Eval):** reads `labels` and `alerts` to score the pipeline; see
   `eval/README.md`.
