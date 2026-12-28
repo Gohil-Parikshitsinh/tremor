@@ -876,3 +876,35 @@ covers this correctly for the real Celery path; `ingestion/cli.py`'s
 try/except so a live run still reports every other source's real count
 when one source's provider rejects the request, instead of aborting the
 whole command.
+
+# --- Phase E2: detection tuning ---
+
+## PE2-001 — `fixtures/synthetic_eval_v2.jsonl` is frozen before any tuning
+
+Phase E's own fixture (`fixtures/synthetic_items.jsonl`, 200 posts/48h) is too
+small and too easy to serve as a held-out test (its held-out "second 24h"
+B-cubed precision was 0.129 — see `eval/stories/report.md`). Before writing
+or changing a single line of `detection/` in this phase,
+`fixtures/generators/make_eval_v2.py` (fixed `random.seed(20260211)`)
+generated `fixtures/synthetic_eval_v2.jsonl` — 574 invented posts over 72h
+(2026-03-02 06:00 UTC start, a different window from v1 so the two are never
+confused), each with a ground-truth `event_id`: 2 planted rumours, 2 planted
+tension events, one single-author "spam burst" (must fire no signal), and 42
+background events (sizes 1-30) including the hard positives/negatives the
+brief asked for (multilingual paraphrase, headline-only posts, same-city
+same-day pair, three shared-vocabulary pairs, generic-templated headlines).
+See `eval/stories/README.md` for the full description.
+
+**Frozen at this commit. SHA-256 of `fixtures/synthetic_eval_v2.jsonl`:**
+
+```
+502cabe60f9ad4c9ce76737844d7163ba38d38b5515f58b2788281149a3594fd
+```
+
+v1 remains the only dataset used for tuning (`eval/stories/experiments.md`
+logs every setting tried against it); v2 is measured exactly twice — once as
+the unchanged-Phase-E baseline, once after tuning — and never edited after
+this commit. If a bug is ever found in it, the fix is a new `v3` generator
+and file, recorded as a new decision, never a silent edit to v2.
+
+# --- end Phase E2: detection tuning ---
